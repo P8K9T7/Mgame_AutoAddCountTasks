@@ -31,6 +31,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -OpenGameCenter
 
 ## 当前项目记忆
 
+12 月 14 日从启动到最后复查 **39 分 09 秒**，含一次 USB 断线和两段续跑。7 个日常阶段完整结算，10 秒浏览完成 5 项，次数 **8 → 134**。小象超市 +2 在复扫时仍待验证。「听书」在断线前已到账，重连后从短剧与 10 秒浏览续跑。[12 月 14 日回测](项目状态.md#2026-12-14-真机效率回测)
+
+同日独立 APP 跳转 **7/7**，用时 **3 分 16 秒**，次数 **134 → 151**。末图 `runs/20261214-004518-650257/screen-009-stage-end.jpg`。
+
 12 月 13 日 **8 个日常阶段全部结算**，次数 **100 → 228**。从首次启动到末轮扫描 **35 分 42 秒**，比上次快 55 秒，当天少 1 项 60 秒游戏。首页底栏适配后按 8/15 续跑优惠，10 秒浏览补扫已清除待验证记录，6 项全部到账。[12 月 13 日回测](项目状态.md#2026-12-13-真机效率回测)
 
 同日独立 APP 跳转 **8/8**，用时 **3 分 24 秒**，次数 **228 → 247**。末图 `runs/20261213-005048-562699/screen-010-stage-end.jpg`。
@@ -72,7 +76,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -OpenGameCenter
 - **读数与结算复查**。`timed_count` 优先用 `count-digits.png` 匹配领币次数，歧义时回退到 Windows OCR。12 月 4 日记录 52 次 `reward_count_digits_matched`。`read_progress` 在常用处理失败后尝试识别深色笔画，同一任务的裁剪像素完全相同时才复用。奖励弹窗消失后，列表若仍显示上一轮，`finish_task` 记录 `round_progress_recheck` 并短时复拍。进度和领币次数仍未增加时才转入阶段恢复。该分支待同样延迟再次出现时做真机验证。
 - **游戏回退与补跑**。`return_game60_panel` 确认回到首页活动时，走「我的 → 领币页 → 加次数」，记录 `game60_return_via_main`。12 月 4 日已验证这条路径返回并到账。`finish_games` 在后台计时后查找同一任务行。仍显示「去完成」时记录 `game60_settlement_recheck`，等待 5 秒并复拍，确认仍可执行才前台补跑。下轮触发时用 `game60_confirmed` 核对结果。
 - **待验证与真实到账**。10 秒浏览首次触发验证时保存截图和任务行，记录 `timed_verification_deferred`。同一次执行中补扫时跳过该行的「去完成」。只有同一行实际领取并核对增量后才从待验证记录移除。12 月 1 日真机只出现一次「小象超市专属福利」验证，补扫领到 4 项其他奖励。最后的 `timed_verification_pending` 显示 `pending=1`，退出码 2。现场为 `runs/20261201-001646-679103/screen-104-verification-required.jpg`。
-- **回测和取证**。以 `task_complete`、`game60_confirmed` 和 `timed_confirmed` 核对到账。连续播放另看 `timed_media_completed`。12 月 13 日核对了两种媒体前台连续计时和到账，日常末轮截图为 `runs/20261213-002633-417248/screen-109-stage-end.jpg`。改动后用项目 `.venv` 跑 `python -m unittest discover -s tests -q` 和 `python -m py_compile coin_helper.py tests/test_automation.py`，并检查 `git diff --check`。当前 99 项离线测试通过。
+- **回测和取证**。以 `task_complete`、`game60_confirmed` 和 `timed_confirmed` 核对到账。连续播放另看 `timed_media_completed`。12 月 14 日核对了两种媒体前台连续计时和到账，日常末图为 `runs/20261214-004229-616678/screen-011-stopped.jpg`。改动后用项目 `.venv` 跑 `python -m unittest discover -s tests -q` 和 `python -m py_compile coin_helper.py tests/test_automation.py`，并检查 `git diff --check`。当前 101 项离线测试通过。
 
 ## 改哪里、怎么验证
 
@@ -84,6 +88,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -OpenGameCenter
 - 提交前检查 `git diff --check`。代码有变化时先跑 Python 语法检查，再验证改动涉及的阶段。回测报告写明完成进度、实际到账次数、人工介入和日志路径。保留提交所需的局部模板，运行日志、完整截图和本机环境由 `.gitignore` 排除。
 
 ## 优化日志
+
+### 2026-12-14
+
+- `browse_one` 和 `recover_ad_round` 将已确认的返回页传给 `find_task`，避免进度复核前再取一张相同画面。返回前若出现奖励，继续走同一轮结算逻辑。`tap_verified` 仍复拍校验点击目标。
+- 芒果 TV 站内广告需同时核对 `AD_WEBVIEW`、标识及左上角关闭键，结束后复查落地页并使用关闭键。优惠商户页仍要求四个导航标签，支持高低位置与阴影裁剪。`runs/20261214-000554-391769/` 的 `screen-061-ad-recovery.jpg`、`screen-071-ad-recovery.jpg` 用作回放正样本。
+- `respond_to_app_start_prompt` 在新截图的弹窗裁剪像素逐点一致时复用 OCR。仍检查前台系统活动、唯一按钮及原有授权范围。
 
 ### 2026-12-13
 

@@ -263,7 +263,7 @@ class AutomationTests(unittest.TestCase):
             patch.object(helper, "find_task", return_value=frame),
             patch.object(helper, "read_progress", side_effect=[(0, 2), (0, 2), (1, 2)]),
             patch.object(helper, "timed_count", return_value=10),
-            patch.object(helper, "browse_one", side_effect=["reward", "reward_final"]) as browse,
+            patch.object(helper, "browse_one", side_effect=[("reward", None), ("reward_final", None)]) as browse,
         ):
             helper.finish_task(self.phone, self.vision, self.trace)
         self.assertEqual([call.args[-1] for call in browse.call_args_list], [(0, 2), (1, 2)])
@@ -489,18 +489,35 @@ class AutomationTests(unittest.TestCase):
         self.phone.back.assert_not_called()
 
     def test_repeatedly_blocked_page_ad_restarts_once_and_rechecks_progress(self):
+        returned_page = (object(), "task", None)
         with (
             patch.object(helper, "dismiss_reward", return_value=(None, None)),
-            patch.object(helper, "find_task", return_value=object()),
+            patch.object(helper, "find_task", return_value=object()) as find,
             patch.object(helper, "read_progress", side_effect=[(3, 4)] * 4) as progress,
             patch.object(helper, "timed_count", return_value=10),
-            patch.object(helper, "browse_one", side_effect=[None, None, "reward_final"]) as browse,
+            patch.object(helper, "browse_one", side_effect=[(None, returned_page), (None, returned_page), ("reward_final", None)]) as browse,
         ):
             helper.finish_task(self.phone, self.vision, self.trace)
         self.phone.restart_mgame.assert_called_once_with(self.vision, self.trace)
         self.assertEqual(progress.call_args.args[-1], "page-restart-4")
         self.assertEqual([call.args[-1] for call in browse.call_args_list], [(3, 4)] * 3)
+        self.assertEqual([call.kwargs.get("page") for call in find.call_args_list], [None, returned_page, returned_page, None])
         self.trace.record.assert_any_call("task_complete", task="page", completed=4, total=4)
+
+    def test_page_retry_keeps_the_late_reward_instead_of_returning_to_the_list(self):
+        self.trace.directory = Path("runs")
+        frame = helper.np.zeros((2400, 1080, 3), dtype=helper.np.uint8)
+        pages = [(frame, "ad", None), (frame, "ad", None), (frame, "reward_final", None)]
+        with (
+            patch.object(helper, "tap_verified", return_value=frame),
+            patch.object(helper, "wait_for_page", side_effect=pages) as wait,
+            patch.object(helper, "browse_external", return_value=True),
+            patch.object(helper, "dismiss_ad"),
+            patch.object(helper, "save_image"),
+        ):
+            self.assertEqual(helper.browse_one(self.phone, self.vision, self.trace, frame, (4, 5)), ("reward_final", None))
+        self.assertIn("reward_final", wait.call_args.args[2])
+        self.trace.record.assert_any_call("confirmed", task="page", reward_chances=2)
 
     def test_elephant_cancellation_only_taps_the_verified_close_control(self):
         component = [helper.MGAME, helper.VERIFICATION_ACTIVITY]
@@ -685,7 +702,7 @@ class AutomationTests(unittest.TestCase):
             patch.object(helper, "find_task", return_value=frame),
             patch.object(helper, "read_progress", side_effect=[(0, 1), (0, 1), (0, 1), (1, 1)]),
             patch.object(helper, "timed_count", return_value=10),
-            patch.object(helper, "browse_one", return_value=None) as browse,
+            patch.object(helper, "browse_one", return_value=(None, None)) as browse,
         ):
             helper.finish_task(self.phone, vision, self.trace, allow_missing=True)
         self.phone.restart_mgame.assert_called_once_with(vision, self.trace)
@@ -1092,7 +1109,7 @@ class AutomationTests(unittest.TestCase):
         frame = helper.np.full((2400, 1080, 3), 255, dtype=helper.np.uint8)
         component = [helper.MGAME, helper.AD_WEBVIEW]
         self.phone.foreground_component.return_value = component
-        self.vision.match.side_effect = [None] * 7 + [(181, 150, 229, 194)]
+        self.vision.match.side_effect = [None] * 9 + [(181, 150, 229, 194)]
         self.assertFalse(helper.close_ad_webview(self.phone, self.vision, frame, self.trace))
         self.phone.tap.assert_not_called()
         self.assertTrue(helper.close_ad_webview(self.phone, self.vision, frame, self.trace))
@@ -1104,7 +1121,7 @@ class AutomationTests(unittest.TestCase):
         component = [helper.MGAME, helper.AD_WEBVIEW]
         self.phone.foreground_component.return_value = component
         close = (182, 149, 230, 196)
-        self.vision.match.side_effect = [None, None, None, None, None, (47, 292, 288, 345), close]
+        self.vision.match.side_effect = [None] * 6 + [(47, 292, 288, 345), close]
         self.assertFalse(helper.close_ad_webview(self.phone, self.vision, frame, self.trace))
         self.phone.tap.assert_not_called()
         self.assertTrue(helper.close_ad_webview(self.phone, self.vision, frame, self.trace))
@@ -1132,11 +1149,27 @@ class AutomationTests(unittest.TestCase):
         close.assert_called_once_with(self.phone, self.vision, fresh, self.trace)
         self.phone.return_to_mgame.assert_not_called()
 
+    def test_goods_mangotv_ad_times_the_page_and_uses_only_the_close_control(self):
+        self.vision.task = helper.TASKS[1]
+        self.phone.foreground_component.return_value = [helper.MGAME, helper.AD_WEBVIEW]
+        frame = object()
+        self.phone.frame.return_value = frame
+        close = (182, 149, 230, 196)
+        controls = {"ad_web_mangotv": (178, 634, 890, 846), "ad_web_close": close}
+        self.vision.match.side_effect = lambda _image, name, *_args: controls.get(name)
+        clock = Clock()
+        with patch.object(helper, "time", clock):
+            self.assertFalse(helper.browse_external(self.phone, self.vision, self.trace))
+        self.assertEqual(clock.now, 7)
+        self.phone.tap.assert_called_once_with(helper.center(close))
+        self.phone.return_to_mgame.assert_not_called()
+        self.trace.record.assert_any_call("ad_webview_closed", state="ad-web-mangotv", point=helper.center(close))
+
     def test_goods_store_leaves_no_close_click_when_timing_is_interrupted(self):
         self.phone.foreground_component.return_value = [helper.MGAME, "another.Activity"]
         with patch.object(helper, "time", Clock()), patch.object(helper, "close_ad_webview") as close:
             with self.assertRaises(helper.LandingUnconfirmed):
-                helper.browse_ad_web_store(self.phone, self.vision, self.trace, object(), 5)
+                helper.browse_goods_ad_webview(self.phone, self.vision, self.trace, object(), 5)
         close.assert_not_called()
 
     def test_settlement_returns_once_from_the_market_ad_card(self):
@@ -1230,10 +1263,11 @@ class AutomationTests(unittest.TestCase):
 
     def test_promo_store_tab_recognition_requires_the_observed_labels(self):
         image = helper.np.full((2400, 1080, 3), 255, dtype=helper.np.uint8)
-        with patch.object(helper, "read_ocr", side_effect=["团购 技师 评价 更多推荐", "团购 评价 推荐"]) as ocr:
+        with patch.object(helper, "read_ocr", return_value="团购 技师 评价 更多推荐") as ocr:
             self.assertTrue(helper.is_store_detail(image, self.trace, lower_tabs=True))
-            self.assertFalse(helper.is_store_detail(image, self.trace, lower_tabs=True))
         self.assertEqual(ocr.call_args.args[2], "promo-store-tabs.png")
+        with patch.object(helper, "read_ocr", return_value="团购 评价 推荐"):
+            self.assertFalse(helper.is_store_detail(image, self.trace, lower_tabs=True))
 
     def test_promo_store_return_rechecks_the_layout_after_its_timer(self):
         clock = Clock()

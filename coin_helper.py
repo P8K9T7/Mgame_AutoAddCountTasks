@@ -749,6 +749,10 @@ def is_ad_web_store(image, vision):
     return bool(vision.match(image, "ad_web_store", (340, 112, 745, 233), 0.88))
 
 
+def is_ad_web_mangotv(image, vision):
+    return bool(vision.match(image, "ad_web_mangotv", (142, 600, 943, 875), 0.93))
+
+
 def close_ad_webview(phone, vision, image, trace):
     if phone.foreground_component() != [MGAME, AD_WEBVIEW]:
         return False
@@ -759,6 +763,8 @@ def close_ad_webview(phone, vision, image, trace):
         state = "ad-web-store"
     elif vision.match(image, "ad_web_qqlive", (24, 264, 365, 374), 0.93):
         state = "ad-web-qqlive"
+    elif is_ad_web_mangotv(image, vision):
+        state = "ad-web-mangotv"
     else:
         body = crop(image, (80, 280, 1000, 2240))
         white = cv2.inRange(body, (249, 249, 249), (255, 255, 255))
@@ -809,7 +815,7 @@ def respond_to_app_start_prompt(phone, trace, *, launch_targets=None):
             image = phone.capture()
         except CaptureUnavailable:
             continue
-        result = read_ocr(trace, crop(image, (left, top, right, bottom)), "app-start-prompt.png", layout=True)
+        result = read_ocr(trace, crop(image, (left, top, right, bottom)), "app-start-prompt.png", layout=True, reuse=True)
         lines = [(re.sub(r"\s+", "", line["text"]), line["box"]) for line in json.loads(result)]
         labels = {label for label, _ in lines}
         buttons = [box for label, box in lines if label == choice]
@@ -1086,21 +1092,23 @@ def is_landing_app(component, landing_apps, *, allow_novel=False):
     return component[0] in landing_apps or component == WECHAT_AD or (allow_novel and component == BROWSE_NOVEL_AD)
 
 
-def browse_ad_web_store(phone, vision, trace, image, seconds):
+def browse_goods_ad_webview(phone, vision, trace, image, seconds, *, mangotv=False):
     component = [MGAME, AD_WEBVIEW]
+    page = "ad-web-mangotv-landing" if mangotv else "ad-web-store-landing"
+    match = is_ad_web_mangotv if mangotv else is_ad_web_store
     duration = seconds + 2
     deadline = time.monotonic() + duration
-    trace.record("landing", page="ad_web_store", duration=duration)
-    trace.snapshot(phone, "ad-web-store-landing", image=image, component=component)
+    trace.record("landing", page="ad_web_mangotv" if mangotv else "ad_web_store", duration=duration)
+    trace.snapshot(phone, page, image=image, component=component)
     while time.monotonic() < deadline:
         if phone.foreground_component() != component:
-            raise LandingUnconfirmed("浏览期间已离开站内广告商店。")
+            raise LandingUnconfirmed("浏览期间已离开站内广告落地页。")
         time.sleep(max(0, min(0.4, deadline - time.monotonic())))
     if phone.foreground_component() != component:
-        raise LandingUnconfirmed("计时结束时站内广告商店不在前台。")
+        raise LandingUnconfirmed("计时结束时站内广告落地页不在前台。")
     fresh = phone.frame()
-    if not is_ad_web_store(fresh, vision) or not close_ad_webview(phone, vision, fresh, trace):
-        raise LandingUnconfirmed("计时结束时未能确认站内广告商店的退出按钮。")
+    if not match(fresh, vision) or not close_ad_webview(phone, vision, fresh, trace):
+        raise LandingUnconfirmed("计时结束时未能确认站内广告落地页的退出按钮。")
 
 
 def browse_external(phone, vision, trace, *, seconds=None, unlock_timeout=0):
@@ -1122,7 +1130,10 @@ def browse_external(phone, vision, trace, *, seconds=None, unlock_timeout=0):
             if vision.match(image, "ad_web_error", (340, 112, 745, 233)):
                 raise LandingUnconfirmed("广告落地页显示网页无法打开，返回任务列表核对进度。")
             if is_ad_web_store(image, vision):
-                browse_ad_web_store(phone, vision, trace, image, seconds)
+                browse_goods_ad_webview(phone, vision, trace, image, seconds)
+                return False
+            if is_ad_web_mangotv(image, vision) and vision.match(image, "ad_web_close", (150, 112, 263, 228)):
+                browse_goods_ad_webview(phone, vision, trace, image, seconds, mangotv=True)
                 return False
         if package and package != MGAME:
             # A launch activity may transition to the destination or the OS lock screen.
@@ -1236,9 +1247,11 @@ def browse_one(phone, vision, trace, before, progress):
     if state == "ad":
         trace.snapshot(phone, "blocked-ad", image=after)
         dismiss_ad(phone, vision, trace)
-        wait_for_page(phone, vision, {"task", "task_unavailable", "list"})
-        trace.record("blocked_ad_retry", task=vision.task.key)
-        return None
+        page = wait_for_page(phone, vision, {"task", "task_unavailable", "list", "reward", "reward_final"})
+        after, state, _ = page
+        if state in {"task", "task_unavailable", "list"}:
+            trace.record("blocked_ad_retry", task=vision.task.key)
+            return None, page
     trace.snapshot(phone, state, image=after)
     trace.evidence(after, state, None, f"reward{label}.png")
     before_count, after_count = crop(before, CHANCES), crop(after, CHANCES)
@@ -1246,7 +1259,7 @@ def browse_one(phone, vision, trace, before, progress):
     save_image(trace.directory / f"chances-before-after{label}.png", proof)
     trace.record("confirmed", task=vision.task.key, reward_chances=vision.task.reward)
     print(f"{vision.task.name}本轮结算 +{vision.task.reward} 次。", flush=True)
-    return state
+    return state, None
 
 
 def close_promo_live(phone, vision, trace):
@@ -1358,18 +1371,20 @@ def recover_ad_round(phone, vision, trace, failure):
             phone.back()
     targets = {"coins", "profile", "list", "task", "task_unavailable", "ad", "reward", "reward_final"}
     try:
-        image, state, _ = wait_for_page(phone, vision, targets, timeout=6, trace=trace, settling=True)
+        page = wait_for_page(phone, vision, targets, timeout=6, trace=trace, settling=True)
     except LandingUnconfirmed:
         phone.recover_mgame_main(vision, trace)
         trace.snapshot(phone, "ad-recovered-main")
-        return None
+        return None, None
+    image, state, _ = page
     trace.snapshot(phone, "ad-recovered-" + state, image=image)
     if state == "ad":
         dismiss_ad(phone, vision, trace)
-        image, state, _ = wait_for_page(phone, vision, targets - {"ad"}, timeout=6)
+        page = wait_for_page(phone, vision, targets - {"ad"}, timeout=6)
+        image, state, _ = page
         if state in {"reward", "reward_final"}:
             trace.snapshot(phone, state, image=image)
-    return state if state in {"reward", "reward_final"} else None
+    return (state, None) if state in {"reward", "reward_final"} else (None, page)
 
 
 def finish_task(phone, vision, trace, *, allow_missing=False):
@@ -1394,14 +1409,14 @@ def finish_task(phone, vision, trace, *, allow_missing=False):
         restarted = False
         for attempt in range(4):
             try:
-                reward = browse_one(phone, vision, trace, frame, progress)
+                reward, returned_page = browse_one(phone, vision, trace, frame, progress)
                 blocked_streak = blocked_streak + 1 if reward is None else 0
             except (LandingUnconfirmed, ForegroundChanged, CaptureUnavailable) as exc:
                 blocked_streak = 0
-                reward = recover_ad_round(phone, vision, trace, exc)
+                reward, returned_page = recover_ad_round(phone, vision, trace, exc)
             if reward is not None:
                 break
-            frame = find_task(phone, vision, trace, allow_missing=last_round)
+            frame = find_task(phone, vision, trace, allow_missing=last_round, page=returned_page)
             if frame is None:
                 break
             refreshed = read_progress(frame, vision, trace, f"{vision.task.key}-retry-{expected}")
@@ -1972,20 +1987,24 @@ def finish_games(phone, vision, trace, *, foreground=False):
 
 def is_store_detail(image, trace, *, lower_tabs=False):
     # Store headers wrap differently, moving the same navigation labels vertically.
-    region = (24, 1860, 700, 2035) if lower_tabs else (24, 1200, 710, 1500)
-    tabs = crop(image, region)
-    gray = cv2.cvtColor(tabs, cv2.COLOR_BGR2GRAY)
-    if np.mean(gray > 185) < 0.65:
-        if not lower_tabs:
-            return False
-        # A darker banner can cover the top of the wide crop without hiding the tabs.
-        tabs = crop(image, (24, 1935, 700, 2035))
+    if lower_tabs:
+        regions = (
+            ((24, 1860, 700, 2035), "promo-store-tabs.png"),
+            ((24, 1935, 700, 2035), "promo-store-tabs-narrow.png"),
+            ((24, 1434, 700, 1538), "promo-store-tabs-upper.png"),
+        )
+        expected = ("团购", "技师", "评价", "更多推荐")
+    else:
+        regions = (((24, 1200, 710, 1500), "browse-store-tabs.png"),)
+        expected = ("团购", "评价", "推荐")
+    for region, filename in regions:
+        tabs = crop(image, region)
         if np.mean(cv2.cvtColor(tabs, cv2.COLOR_BGR2GRAY) > 185) < 0.65:
-            return False
-    filename = "promo-store-tabs.png" if lower_tabs else "browse-store-tabs.png"
-    labels = re.sub(r"\s+", "", read_ocr(trace, tabs, filename, reuse=True))
-    expected = ("团购", "技师", "评价", "更多推荐") if lower_tabs else ("团购", "评价", "推荐")
-    return all(label in labels for label in expected)
+            continue
+        labels = re.sub(r"\s+", "", read_ocr(trace, tabs, filename, reuse=True))
+        if all(label in labels for label in expected):
+            return True
+    return False
 
 
 def close_share_dialog(phone, vision, trace, image):
