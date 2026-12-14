@@ -31,6 +31,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -OpenGameCenter
 
 ## 当前项目记忆
 
+12 月 15 日共 **37 分 30 秒**，比昨天快 **1 分 39 秒**，当天 8 项 60 秒游戏。7 个日常阶段完整结算，10 秒浏览完成 5 项，最终 **136 次**，小象超市 +2 待验证。Agent 在首轮中止后续跑了 1 次，此后阶段恢复和补扫均由程序处理。[12 月 15 日回测](项目状态.md#2026-12-15-真机效率回测)
+
+同日独立 APP 跳转用时 **4 分 25 秒**，实际领取 7 项，次数 **136 → 153**。自动重开后列表由 7/8 变为 7/7，头条极速版移出且未核对到该项奖励。进程已实测输出「运行摘要」，最终版额外记录 `initial_total` 和重开次数。末图为 `runs/20261215-004306-136602/screen-010-stage-end.jpg`。
+
 12 月 14 日从启动到最后复查 **39 分 09 秒**，含一次 USB 断线和两段续跑。7 个日常阶段完整结算，10 秒浏览完成 5 项，次数 **8 → 134**。小象超市 +2 在复扫时仍待验证。「听书」在断线前已到账，重连后从短剧与 10 秒浏览续跑。[12 月 14 日回测](项目状态.md#2026-12-14-真机效率回测)
 
 同日独立 APP 跳转 **7/7**，用时 **3 分 16 秒**，次数 **134 → 151**。末图 `runs/20261214-004518-650257/screen-009-stage-end.jpg`。
@@ -76,7 +80,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -OpenGameCenter
 - **读数与结算复查**。`timed_count` 优先用 `count-digits.png` 匹配领币次数，歧义时回退到 Windows OCR。12 月 4 日记录 52 次 `reward_count_digits_matched`。`read_progress` 在常用处理失败后尝试识别深色笔画，同一任务的裁剪像素完全相同时才复用。奖励弹窗消失后，列表若仍显示上一轮，`finish_task` 记录 `round_progress_recheck` 并短时复拍。进度和领币次数仍未增加时才转入阶段恢复。该分支待同样延迟再次出现时做真机验证。
 - **游戏回退与补跑**。`return_game60_panel` 确认回到首页活动时，走「我的 → 领币页 → 加次数」，记录 `game60_return_via_main`。12 月 4 日已验证这条路径返回并到账。`finish_games` 在后台计时后查找同一任务行。仍显示「去完成」时记录 `game60_settlement_recheck`，等待 5 秒并复拍，确认仍可执行才前台补跑。下轮触发时用 `game60_confirmed` 核对结果。
 - **待验证与真实到账**。10 秒浏览首次触发验证时保存截图和任务行，记录 `timed_verification_deferred`。同一次执行中补扫时跳过该行的「去完成」。只有同一行实际领取并核对增量后才从待验证记录移除。12 月 1 日真机只出现一次「小象超市专属福利」验证，补扫领到 4 项其他奖励。最后的 `timed_verification_pending` 显示 `pending=1`，退出码 2。现场为 `runs/20261201-001646-679103/screen-104-verification-required.jpg`。
-- **回测和取证**。以 `task_complete`、`game60_confirmed` 和 `timed_confirmed` 核对到账。连续播放另看 `timed_media_completed`。12 月 14 日核对了两种媒体前台连续计时和到账，日常末图为 `runs/20261214-004229-616678/screen-011-stopped.jpg`。改动后用项目 `.venv` 跑 `python -m unittest discover -s tests -q` 和 `python -m py_compile coin_helper.py tests/test_automation.py`，并检查 `git diff --check`。当前 101 项离线测试通过。
+- **回测和取证**。以 `task_complete`、`game60_confirmed` 和 `timed_confirmed` 核对到账。连续播放另看 `timed_media_completed`。12 月 15 日核对了两种媒体前台连续计时和到账，末图为 `runs/20261215-000757-740671/screen-217-stopped.jpg`。改动后用项目 `.venv` 跑 `python -m unittest discover -s tests -q` 和 `python -m py_compile coin_helper.py tests/test_automation.py`，并检查 `git diff --check`。当前 106 项离线测试通过。
 
 ## 改哪里、怎么验证
 
@@ -88,6 +92,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -OpenGameCenter
 - 提交前检查 `git diff --check`。代码有变化时先跑 Python 语法检查，再验证改动涉及的阶段。回测报告写明完成进度、实际到账次数、人工介入和日志路径。保留提交所需的局部模板，运行日志、完整截图和本机环境由 `.gitignore` 排除。
 
 ## 优化日志
+
+### 2026-12-15
+
+- 原 USB 设备恢复窗口延长到 480 秒。`usb_reconnect_wait` 记录上限，`usb_reconnected` 记录等待耗时，同一进程保留已结算阶段与待验证任务。收到一次断线提示后等待原进程恢复，只有长时间未恢复才进行人工续跑。
+- `read_progress` 对单独数字裁剪无法识别的画面追加任务标题裁剪，文件名为 `progress-*-title.png`。奖励动画遮挡后先复拍，再决定是否恢复，日志为 `round_progress_recapture`。首轮的 `runs/20261215-000501-563425/screen-005-stopped.jpg` 可回放读到 1/5。
+- `Trace.execution_summary()` 从现有 `events.jsonl` 生成简短结束摘要。日常监视只需关注 USB 中断或进程结束，依据摘要再读取必要的截图；`last_confirmed_chances` 表示日志中最后一次实际核对的数值。
 
 ### 2026-12-14
 

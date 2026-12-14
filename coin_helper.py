@@ -20,6 +20,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "templates"
+USB_RECONNECT_SECONDS = 480
 MGAME = "com.sankuai.meituan"
 MGAME_MAIN = MGAME + "/com.meituan.android.pt.homepage.activity.MainActivity"
 APP_LOCK = "com.miui.securitycenter"
@@ -223,12 +224,11 @@ class Phone:
     def adb_call(self, *arguments):
         return run_command(self.adb, "-s", self.serial, *arguments)
 
-    def wait_for_usb(self, timeout=45):
+    def wait_for_usb(self, timeout=USB_RECONNECT_SECONDS):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
-                if self.adb_call("get-state").strip() == b"device":
-                    self.foreground_component()
+                if self.adb_call("get-state").strip() == b"device" and self.foreground_component()[0]:
                     return
             except (DeviceDisconnected, CaptureUnavailable):
                 pass
@@ -596,6 +596,12 @@ def read_progress(image, vision, trace, label):
             source = f"progress-{label}-dark.png"
             values = read_progress_values(trace, retry, source)
     if len(values) != 1:
+        # The OCR engine can discard a standalone ratio but read it next to the task title.
+        title_and_progress = crop(image, (max(0, left - 8), max(0, top - 8), min(right + 190, 820), bottom + 8))
+        context = cv2.resize(title_and_progress, None, fx=1.4, fy=1.4, interpolation=cv2.INTER_CUBIC)
+        source = f"progress-{label}-title.png"
+        values = read_progress_values(trace, context, source)
+    if len(values) != 1:
         points = cv2.findNonZero(255 - binary)
         if points is not None:
             x, y, width, height = cv2.boundingRect(points)
@@ -608,7 +614,7 @@ def read_progress(image, vision, trace, label):
                 if len(values) == 1:
                     break
     if len(values) != 1:
-        raise Stop(f"未能读取任务进度，请检查 progress-{label}.png。")
+        raise CountUnreadable(f"未能读取任务进度，请检查 progress-{label}.png。")
     done, total = values[0]
     trace.last_progress = (vision.task.key, snippet.copy(), done, total, source)
     trace.record("progress", completed=done, total=total, file=source)
@@ -632,6 +638,39 @@ class Trace:
             entry.setdefault("stage", self.stage)
         with (self.directory / "events.jsonl").open("a", encoding="utf-8") as log:
             log.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    def execution_summary(self):
+        stages = {}
+        summary = {"stages": stages, "usb_waits": 0}
+        with (self.directory / "events.jsonl").open(encoding="utf-8") as log:
+            for line in log:
+                entry = json.loads(line)
+                event = entry["event"]
+                if event == "usb_reconnect_wait":
+                    summary["usb_waits"] += 1
+                if event == "stopped":
+                    summary["stop_reason"] = entry["reason"]
+                if "stage" not in entry:
+                    continue
+                stage = stages.setdefault(entry["stage"], {})
+                if event in {"stage_deferred", "stage_unsettled"}:
+                    stage["pending"] = entry["reason"]
+                elif event == "stage_finished":
+                    stage.pop("pending", None)
+                    stage["elapsed_seconds"] = entry["elapsed_seconds"]
+                elif event in {"stage_recovery", "app_jump_restart_mgame"}:
+                    stage["recoveries"] = stage.get("recoveries", 0) + 1
+                elif event in {"progress", "task_complete", "app_jump_progress"} and "total" in entry:
+                    previous_total = stage.get("progress", "").partition("/")[2]
+                    if event == "app_jump_progress" and previous_total and int(previous_total) != entry["total"]:
+                        stage.setdefault("initial_total", int(previous_total))
+                    stage["progress"] = f"{entry['completed']}/{entry['total']}"
+                elif event in {"game60_confirmed", "timed_confirmed"}:
+                    stage["confirmed"] = stage.get("confirmed", 0) + 1
+                    summary["last_confirmed_chances"] = entry["after"]
+                elif event == "timed_verification_pending":
+                    stage["pending_verification"] = entry["pending"]
+        return summary
 
     def snapshot(self, phone, state, *, image=None, component=None):
         try:
@@ -1454,7 +1493,15 @@ def finish_task(phone, vision, trace, *, allow_missing=False):
                 break
             frame = find_task(phone, vision, trace, allow_missing=last_round, page=page)
         label = f"{vision.task.key}-after-{expected}"
-        refreshed = read_progress(frame, vision, trace, label) if frame is not None else None
+        try:
+            refreshed = read_progress(frame, vision, trace, label) if frame is not None else None
+        except CountUnreadable:
+            if reward is None:
+                raise
+            trace.record("round_progress_recapture", expected=expected, total=total)
+            time.sleep(0.45)
+            frame = find_task(phone, vision, trace, allow_missing=last_round)
+            refreshed = read_progress(frame, vision, trace, f"{label}-fresh") if frame is not None else None
         if reward is not None and refreshed == progress:
             trace.record("round_progress_recheck", completed=progress[0], expected=expected, total=total)
             deadline = time.monotonic() + 4
@@ -2771,10 +2818,11 @@ def run_stages(phone, trace, task_key, visions, settled, *, foreground_games=Fal
                     recoveries += 1
                     trace.record("stage_recovery", attempt=attempt + 1, reason=str(exc))
                     if isinstance(exc, DeviceDisconnected):
-                        trace.record("usb_reconnect_wait")
-                        print("USB 调试连接中断，正在等待原手机重新上线。", flush=True)
+                        disconnected_at = time.monotonic()
+                        trace.record("usb_reconnect_wait", timeout_seconds=USB_RECONNECT_SECONDS)
+                        print("USB 调试连接中断。请重新连接并解锁原手机，程序最多等待 8 分钟，恢复后自动继续。", flush=True)
                         phone.wait_for_usb()
-                        trace.record("usb_reconnected")
+                        trace.record("usb_reconnected", elapsed_seconds=round(time.monotonic() - disconnected_at, 1))
                     trace.snapshot(phone, "stage-recovery")
                     phone.recover_mgame_main(vision, trace)
         if deferred:
@@ -3025,6 +3073,11 @@ def main():
         return 2
     finally:
         if trace:
+            if args.execute:
+                try:
+                    print("运行摘要 " + json.dumps(trace.execution_summary(), ensure_ascii=False, separators=(",", ":")))
+                except (OSError, ValueError):
+                    pass
             print(f"运行记录：{trace.directory}")
 
 

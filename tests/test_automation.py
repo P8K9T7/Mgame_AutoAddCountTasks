@@ -1,5 +1,6 @@
 import unittest
 import json
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from subprocess import CompletedProcess
 from unittest.mock import MagicMock, patch
@@ -26,6 +27,31 @@ class AutomationTests(unittest.TestCase):
         self.trace = MagicMock()
         self.trace.allow_app_launch = False
         self.vision = MagicMock(task=helper.TASKS[0])
+
+    def test_execution_summary_preserves_confirmed_and_pending_results(self):
+        with TemporaryDirectory() as directory, patch.object(helper, "ROOT", Path(directory)):
+            trace = helper.Trace("execute")
+            trace.stage = "browse10"
+            trace.record("stage_recovery", reason="recoverable")
+            trace.record("usb_reconnect_wait")
+            trace.record("timed_confirmed", after=302)
+            trace.record("timed_verification_pending", pending=1)
+            trace.record("stopped", reason="pending verification")
+            summary = trace.execution_summary()
+        self.assertEqual(summary["stages"]["browse10"], {"recoveries": 1, "confirmed": 1, "pending_verification": 1})
+        self.assertEqual(summary["last_confirmed_chances"], 302)
+        self.assertEqual(summary["usb_waits"], 1)
+        self.assertEqual(summary["stop_reason"], "pending verification")
+
+    def test_execution_summary_preserves_app_jump_total_changes(self):
+        with TemporaryDirectory() as directory, patch.object(helper, "ROOT", Path(directory)):
+            trace = helper.Trace("execute")
+            trace.stage = "appjump"
+            trace.record("app_jump_progress", completed=7, total=8)
+            trace.record("app_jump_restart_mgame", reason="recheck")
+            trace.record("app_jump_progress", completed=7, total=7)
+            appjump = trace.execution_summary()["stages"]["appjump"]
+        self.assertEqual(appjump, {"progress": "7/7", "recoveries": 1, "initial_total": 8})
 
     def test_recovery_retries_only_the_current_stage(self):
         second = MagicMock(task=helper.TASKS[1])
@@ -65,6 +91,14 @@ class AutomationTests(unittest.TestCase):
         self.assertTrue(helper.np.all(first.args[1] == 255))
         self.assertTrue(helper.np.any(retry.args[1] == 0))
         self.assertEqual(retry.args[2], "progress-highlight-dark.png")
+
+    def test_progress_can_read_the_verified_title_when_a_standalone_ratio_is_unreadable(self):
+        self.trace.last_progress = None
+        self.vision.task_title.return_value = (35, 20, 100, 40)
+        image = helper.np.full((80, 300, 3), 255, dtype=helper.np.uint8)
+        with patch.object(helper, "read_ocr", side_effect=["", "浏览页面领奖励 （1/5）"]) as ocr:
+            self.assertEqual(helper.read_progress(image, self.vision, self.trace, "settled"), (1, 5))
+        self.assertEqual(ocr.call_args.args[2], "progress-settled-title.png")
 
     def test_find_task_handles_reward_that_appeared_after_recovery(self):
         popup, task_page = object(), object()
@@ -269,6 +303,22 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual([call.args[-1] for call in browse.call_args_list], [(0, 2), (1, 2)])
         self.assertEqual(clock.waits, [0.6])
         self.trace.record.assert_any_call("round_progress_recheck", completed=0, expected=1, total=2)
+
+    def test_reward_animation_gets_a_fresh_progress_read_before_any_restart(self):
+        clock = Clock()
+        with (
+            patch.object(helper, "time", clock),
+            patch.object(helper, "dismiss_reward", return_value=(None, None)),
+            patch.object(helper, "find_task", return_value=object()),
+            patch.object(helper, "read_progress", side_effect=[(0, 2), helper.CountUnreadable("obscured"), (1, 2)]),
+            patch.object(helper, "timed_count", return_value=10),
+            patch.object(helper, "browse_one", side_effect=[("reward", None), ("reward_final", None)]) as browse,
+        ):
+            helper.finish_task(self.phone, self.vision, self.trace)
+        self.assertEqual([call.args[-1] for call in browse.call_args_list], [(0, 2), (1, 2)])
+        self.assertEqual(clock.waits, [0.45])
+        self.phone.restart_mgame.assert_not_called()
+        self.trace.record.assert_any_call("round_progress_recapture", expected=1, total=2)
 
     def test_ad_with_obscured_close_uses_back_after_rechecking_the_foreground(self):
         component = [helper.MGAME, "ad.Activity"]
@@ -664,6 +714,16 @@ class AutomationTests(unittest.TestCase):
         with patch.object(helper.subprocess, "run", return_value=result):
             with self.assertRaises(helper.DeviceDisconnected):
                 helper.run_command("adb", "-s", "original", "get-state")
+
+    def test_usb_online_without_a_foreground_activity_keeps_waiting(self):
+        phone = helper.Phone.__new__(helper.Phone)
+        phone.adb_call = MagicMock(return_value=b"device")
+        phone.foreground_component = MagicMock(side_effect=[(None, None), (helper.MGAME, "Main")])
+        clock = Clock()
+        with patch.object(helper, "time", clock):
+            phone.wait_for_usb(timeout=3)
+        self.assertEqual(clock.waits, [1])
+        self.assertEqual(phone.foreground_component.call_count, 2)
 
     def test_settled_stage_is_not_executed(self):
         with patch.object(helper, "finish_task") as finish:
