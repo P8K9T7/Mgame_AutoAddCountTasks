@@ -3,7 +3,7 @@ import json
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from subprocess import CompletedProcess
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import coin_helper as helper
 
@@ -27,6 +27,17 @@ class AutomationTests(unittest.TestCase):
         self.trace = MagicMock()
         self.trace.allow_app_launch = False
         self.vision = MagicMock(task=helper.TASKS[0])
+
+    def test_quiet_progress_is_silent_but_keeps_the_execution_log(self):
+        with TemporaryDirectory() as directory, patch.object(helper, "ROOT", Path(directory)):
+            quiet = helper.Trace("execute", quiet=True)
+            verbose = helper.Trace("execute")
+            with patch("builtins.print") as output:
+                quiet.progress("round")
+                quiet.record("task_complete", task="page", completed=5, total=5, stage="page")
+                verbose.progress("round")
+            output.assert_called_once_with("round", flush=True)
+            self.assertEqual(quiet.execution_summary()["stages"]["page"]["progress"], "5/5")
 
     def test_execution_summary_preserves_confirmed_and_pending_results(self):
         with TemporaryDirectory() as directory, patch.object(helper, "ROOT", Path(directory)):
@@ -52,6 +63,23 @@ class AutomationTests(unittest.TestCase):
             trace.record("app_jump_progress", completed=7, total=7)
             appjump = trace.execution_summary()["stages"]["appjump"]
         self.assertEqual(appjump, {"progress": "7/7", "recoveries": 1, "initial_total": 8})
+
+    def test_execution_summary_accumulates_deferred_stage_time_and_recoveries(self):
+        with TemporaryDirectory() as directory, patch.object(helper, "ROOT", Path(directory)):
+            trace = helper.Trace("execute")
+            trace.stage = "page"
+            trace.record("browse_round_restarting")
+            trace.record("stage_deferred", reason="legacy entry")
+            trace.record("stage_deferred", reason="round did not settle", elapsed_seconds=11.2)
+            trace.record("ad_recovery")
+            trace.record("stage_finished", elapsed_seconds=8.9)
+            trace.stage = "games"
+            trace.record("game60_recovery")
+            summary = trace.execution_summary()
+
+        self.assertEqual(summary["stages"]["page"],
+                         {"elapsed_seconds": 20.1, "round_restarts": 1, "ad_recoveries": 1})
+        self.assertEqual(summary["stages"]["games"], {"game_return_recoveries": 1})
 
     def test_recovery_retries_only_the_current_stage(self):
         second = MagicMock(task=helper.TASKS[1])
@@ -789,7 +817,7 @@ class AutomationTests(unittest.TestCase):
                                            "listen30", "watch60", task.key])
                 app_jump.assert_not_called()
                 self.assertFalse(finish.call_args.kwargs["allow_missing"])
-                self.trace.record.assert_any_call("stage_deferred", reason=task.key)
+                self.trace.record.assert_any_call("stage_deferred", reason=task.key, elapsed_seconds=ANY)
                 self.trace.record.assert_called_with("all_stages_finished")
 
     def test_full_run_handles_independent_stages_before_handing_off_verification(self):
@@ -829,7 +857,7 @@ class AutomationTests(unittest.TestCase):
                 helper.run_stages(self.phone, self.trace, "all", visions, set())
         self.assertEqual([call.args[1].task.key for call in finish.call_args_list],
                          ["page", "goods", "promo", "page", "goods"])
-        self.trace.record.assert_any_call("stage_unsettled", reason="page again")
+        self.trace.record.assert_any_call("stage_unsettled", reason="page again", elapsed_seconds=ANY)
         self.assertFalse(any(call.args[0] == "all_stages_finished" for call in self.trace.record.call_args_list))
 
     def test_browse_verification_is_cleared_only_by_the_same_row_settlement(self):

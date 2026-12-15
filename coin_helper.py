@@ -622,7 +622,7 @@ def read_progress(image, vision, trace, label):
 
 
 class Trace:
-    def __init__(self, mode, *, allow_app_launch=False):
+    def __init__(self, mode, *, allow_app_launch=False, quiet=False):
         self.directory = ROOT / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         self.directory.mkdir(parents=True)
         self.stage = None
@@ -630,7 +630,12 @@ class Trace:
         self.last_progress = None
         self.ocr_samples = {}
         self.allow_app_launch = allow_app_launch
+        self.quiet = quiet
         self.record("start", mode=mode)
+
+    def progress(self, message):
+        if not self.quiet:
+            print(message, flush=True)
 
     def record(self, event, **fields):
         entry = {"time": datetime.now().isoformat(timespec="seconds"), "event": event, **fields}
@@ -642,6 +647,14 @@ class Trace:
     def execution_summary(self):
         stages = {}
         summary = {"stages": stages, "usb_waits": 0}
+        recovery_fields = {
+            "stage_recovery": "recoveries",
+            "app_jump_restart_mgame": "recoveries",
+            "ad_recovery": "ad_recoveries",
+            "game60_recovery": "game_return_recoveries",
+            "browse_round_restarting": "round_restarts",
+        }
+        stage_results = {"stage_deferred", "stage_unsettled", "stage_finished"}
         with (self.directory / "events.jsonl").open(encoding="utf-8") as log:
             for line in log:
                 entry = json.loads(line)
@@ -653,13 +666,15 @@ class Trace:
                 if "stage" not in entry:
                     continue
                 stage = stages.setdefault(entry["stage"], {})
+                if event in stage_results and "elapsed_seconds" in entry:
+                    stage["elapsed_seconds"] = round(stage.get("elapsed_seconds", 0) + entry["elapsed_seconds"], 1)
                 if event in {"stage_deferred", "stage_unsettled"}:
                     stage["pending"] = entry["reason"]
                 elif event == "stage_finished":
                     stage.pop("pending", None)
-                    stage["elapsed_seconds"] = entry["elapsed_seconds"]
-                elif event in {"stage_recovery", "app_jump_restart_mgame"}:
-                    stage["recoveries"] = stage.get("recoveries", 0) + 1
+                elif event in recovery_fields:
+                    field = recovery_fields[event]
+                    stage[field] = stage.get(field, 0) + 1
                 elif event in {"progress", "task_complete", "app_jump_progress"} and "total" in entry:
                     previous_total = stage.get("progress", "").partition("/")[2]
                     if event == "app_jump_progress" and previous_total and int(previous_total) != entry["total"]:
@@ -1297,7 +1312,7 @@ def browse_one(phone, vision, trace, before, progress):
     proof = np.concatenate((before_count, after_count), axis=1)
     save_image(trace.directory / f"chances-before-after{label}.png", proof)
     trace.record("confirmed", task=vision.task.key, reward_chances=vision.task.reward)
-    print(f"{vision.task.name}本轮结算 +{vision.task.reward} 次。", flush=True)
+    trace.progress(f"{vision.task.name}本轮结算 +{vision.task.reward} 次。")
     return state, None
 
 
@@ -1430,16 +1445,16 @@ def finish_task(phone, vision, trace, *, allow_missing=False):
     dismissed, page = dismiss_reward(phone, vision, trace)
     if dismissed == "reward_final" and sum(task.badge == vision.task.badge for task in TASKS) == 1:
         trace.record("task_complete", task=vision.task.key, evidence="final_reward_dialog")
-        print("Mgame已显示最后一轮结算，剩余 0 轮。")
+        trace.progress("Mgame已显示最后一轮结算，剩余 0 轮。")
         return
     frame = find_task(phone, vision, trace, allow_missing=allow_missing, page=page)
     if frame is None:
         trace.record("task_not_listed", task=vision.task.key)
-        print(f"全列表未显示“{vision.task.name}”，跳过。", flush=True)
+        trace.progress(f"全列表未显示“{vision.task.name}”，跳过。")
         return
     progress = read_progress(frame, vision, trace, f"{vision.task.key}-start")
     done, total = progress
-    print(f"{vision.task.name} 当前进度 {done}/{total}，剩余 {total - done} 轮。", flush=True)
+    trace.progress(f"{vision.task.name} 当前进度 {done}/{total}，剩余 {total - done} 轮。")
     for expected in range(done + 1, total + 1):
         round_start = frame
         last_round = expected == total
@@ -1482,14 +1497,14 @@ def finish_task(phone, vision, trace, *, allow_missing=False):
         else:
             raise RoundUnsettled("本轮尝试四次后仍未核对到结算。")
         if reward == "progress_confirmed":
-            print(f"恢复后已核对进度 {expected}/{total}。", flush=True)
+            trace.progress(f"恢复后已核对进度 {expected}/{total}。")
             continue
         if reward is not None:
             dismissed, page = dismiss_reward(phone, vision, trace)
             if reward == "reward_final" or dismissed == "reward_final":
                 if not last_round:
                     raise Stop(f"Mgame已结束本组任务，上一轮进度为 {progress[0]}/{total}。")
-                print(f"最后一轮已结算，任务达到 {total}/{total}。", flush=True)
+                trace.progress(f"最后一轮已结算，任务达到 {total}/{total}。")
                 break
             frame = find_task(phone, vision, trace, allow_missing=last_round, page=page)
         label = f"{vision.task.key}-after-{expected}"
@@ -1525,9 +1540,9 @@ def finish_task(phone, vision, trace, *, allow_missing=False):
         progress = refreshed
         if progress != (expected, total):
             raise Stop(f"预期进度 {expected}/{total}，实际 {progress[0]}/{progress[1]}。")
-        print(f"已核对进度 {expected}/{total}。", flush=True)
+        trace.progress(f"已核对进度 {expected}/{total}。")
     trace.record("task_complete", task=vision.task.key, completed=total, total=total)
-    print(f"{vision.task.name}已完成 {total}/{total}。")
+    trace.progress(f"{vision.task.name}已完成 {total}/{total}。")
 
 
 def rule_positions(vision, image, name, region):
@@ -1836,7 +1851,7 @@ def play_game60(phone, vision, trace, seconds=GAME_WAIT_SECONDS, *, foreground=F
     trace.snapshot(phone, "game-open")
     if foreground:
         trace.record("game60_foreground_started", seconds=seconds)
-        print(f"游戏前台补跑，等待 {seconds} 秒。", flush=True)
+        trace.progress(f"游戏前台补跑，等待 {seconds} 秒。")
         deadline = time.monotonic() + seconds
         while True:
             if phone.foreground_component() not in activities:
@@ -1855,7 +1870,7 @@ def play_game60(phone, vision, trace, seconds=GAME_WAIT_SECONDS, *, foreground=F
         trace.record("game60_background_started", seconds=seconds)
         deadline = time.monotonic() + seconds
         trace.snapshot(phone, "game-desktop")
-        print(f"已回到手机桌面，等待 {seconds} 秒后切回Mgame。", flush=True)
+        trace.progress(f"已回到手机桌面，等待 {seconds} 秒后切回Mgame。")
         time.sleep(max(0, deadline - time.monotonic()))
         trace.record("game60_timer_elapsed", seconds=seconds, mode="background")
         phone.return_to_mgame()
@@ -1866,7 +1881,7 @@ def play_game60(phone, vision, trace, seconds=GAME_WAIT_SECONDS, *, foreground=F
     except Stop as exc:
         trace.record("game60_recovery", reason=str(exc))
         trace.snapshot(phone, "game-restore")
-        print("游戏页未能直接返回，重新进入「我的 → 领币页 → 加次数」。", flush=True)
+        trace.progress("游戏页未能直接返回，重新进入「我的 → 领币页 → 加次数」。")
         phone.recover_mgame_main(vision, trace)
         image = game60_panel(phone, vision, trace)
     trace.snapshot(phone, "game-return", image=image)
@@ -1993,7 +2008,7 @@ def finish_games(phone, vision, trace, *, foreground=False):
     for index in range(20):
         image, row = scan_game60(phone, vision, image, "either")
         if row is None:
-            print("已扫到列表底部，当前没有剩余的“玩60秒得 +3”游戏。", flush=True)
+            trace.progress("已扫到列表底部，当前没有剩余的“玩60秒得 +3”游戏。")
             trace.record("game60_no_remaining")
             return
         if row[1] == "go":
@@ -2028,7 +2043,7 @@ def finish_games(phone, vision, trace, *, foreground=False):
         image, after = confirm_reward_count(phone.frame, trace, f"game60-{index}-after", before, 3, timeout=8)
         trace.record("game60_confirmed", before=before, after=after)
         trace.snapshot(phone, "game-reward", image=image)
-        print(f"游戏奖励已到账 +3（{before} → {after}）。", flush=True)
+        trace.progress(f"游戏奖励已到账 +3（{before} → {after}）。")
     raise Stop("达到单次执行上限。")
 
 
@@ -2247,7 +2262,7 @@ def timed_media(phone, vision, trace, rule):
     trace.record("timed_media_started", rule=rule, seconds=seconds)
     deadline = time.monotonic() + seconds
     trace.snapshot(phone, rule + "-playing")
-    print(f"已打开播放页，前台停留 {seconds} 秒。", flush=True)
+    trace.progress(f"已打开播放页，前台停留 {seconds} 秒。")
     while True:
         component = phone.foreground_component()
         if component not in players:
@@ -2418,7 +2433,7 @@ def finish_browse10(phone, vision, trace, rule="browse10", *, continue_after_ver
             if elephant_only:
                 raise Stop(f"未找到可执行或可领奖的「{ELEPHANT_TASK}」浏览项。")
             trace.record("timed_no_remaining", rule=rule, confirmed=len(completed))
-            print(f"已扫到列表底部，本次完成 {len(completed)} 项 {TIMED_SECONDS[rule]} 秒任务。", flush=True)
+            trace.progress(f"已扫到列表底部，本次完成 {len(completed)} 项 {TIMED_SECONDS[rule]} 秒任务。")
             return
         y, action, _ = row
         pending_claim = None
@@ -2453,7 +2468,7 @@ def finish_browse10(phone, vision, trace, rule="browse10", *, continue_after_ver
                 continue
             if not continue_after_verification:
                 raise
-            print("该浏览项需要人工验证，先核对同阶段其他任务。", flush=True)
+            trace.progress("该浏览项需要人工验证，先核对同阶段其他任务。")
             phone.recover_mgame_main(vision, trace)
             image = game60_panel(phone, vision, trace)
             launch_failures = moved_attempts = 0
@@ -2493,7 +2508,7 @@ def finish_browse10(phone, vision, trace, rule="browse10", *, continue_after_ver
         moved_attempts = 0
         trace.record("timed_confirmed", rule=rule, before=before, after=after, reward=reward)
         trace.snapshot(phone, rule + "-reward", image=image)
-        print(f"计时任务奖励已到账 +{reward}（{before} → {after}）。", flush=True)
+        trace.progress(f"计时任务奖励已到账 +{reward}（{before} → {after}）。")
         if elephant_only:
             return
     raise Stop("达到浏览任务的单次执行上限。")
@@ -2682,7 +2697,7 @@ def finish_app_jump(phone, vision, trace, attempted):
             if result is None:
                 if previous is None:
                     trace.record("app_jump_not_listed")
-                    print("当前列表未显示跳转登录 APP 的任务组。", flush=True)
+                    trace.progress("当前列表未显示跳转登录 APP 的任务组。")
                     return
                 raise Stop("跳转登录 APP 任务已移出列表，未核对最终进度。")
             image, title = result
@@ -2705,7 +2720,7 @@ def finish_app_jump(phone, vision, trace, attempted):
             trace.record("app_jump_result", package=pending, before=previous, after=completed)
         trace.record("app_jump_progress", completed=completed, total=total)
         if completed == total:
-            print(f"跳转登录 APP 任务已核对完成 {completed}/{total}。", flush=True)
+            trace.progress(f"跳转登录 APP 任务已核对完成 {completed}/{total}。")
             return
         if not candidates:
             message = f"跳转登录 APP 已核对到 {completed}/{total}，当前没有可继续的已识别入口。"
@@ -2726,7 +2741,7 @@ def finish_app_jump(phone, vision, trace, attempted):
         if not verified or verified[1] != action:
             raise LandingUnconfirmed(f"点击前未能重新确认{name}的入口状态。")
         box = verified[2]
-        print(f"跳转登录 APP {completed}/{total} · {name}", flush=True)
+        trace.progress(f"跳转登录 APP {completed}/{total} · {name}")
         phone.tap(center(box))
         trace.record("app_jump_tap", package=package, action=action, point=center(box))
         if action == "go" and visit_app_jump(phone, trace, package):
@@ -2756,7 +2771,7 @@ def run_stages(phone, trace, task_key, visions, settled, *, foreground_games=Fal
     for number, (key, label, vision) in enumerate(stages, start=1):
         trace.stage = key
         started = time.monotonic()
-        print(f"[{number}/{len(stages)}] {label}", flush=True)
+        trace.progress(f"[{number}/{len(stages)}] {label}")
         trace.record("stage_started", stage=key, number=number, total=len(stages))
         trace.snapshot(phone, "stage-start")
         recoveries = 0
@@ -2786,8 +2801,8 @@ def run_stages(phone, trace, task_key, visions, settled, *, foreground_games=Fal
                         raise
                     deferred_verification = deferred = True
                     stages.append((key, label, vision))
-                    trace.record("stage_deferred", reason=str(exc))
-                    print("浏览任务需要人工验证，已记录该项。先完成后续阶段，再核对其他浏览任务。", flush=True)
+                    trace.record("stage_deferred", reason=str(exc), elapsed_seconds=round(time.monotonic() - started, 1))
+                    trace.progress("浏览任务需要人工验证，已记录该项。先完成后续阶段，再核对其他浏览任务。")
                     phone.recover_mgame_main(vision, trace)
                     break
                 except RoundUnsettled as exc:
@@ -2795,7 +2810,7 @@ def run_stages(phone, trace, task_key, visions, settled, *, foreground_games=Fal
                         app_jump_restarted = True
                         recoveries += 1
                         trace.record("app_jump_restart_mgame", reason=str(exc))
-                        print("跳转奖励暂未刷新，重开美团后重新核对。", flush=True)
+                        trace.progress("跳转奖励暂未刷新，重开美团后重新核对。")
                         phone.restart_mgame(vision, trace)
                         continue
                     if task_key != "all" or key not in {task.key for task in TASKS}:
@@ -2803,14 +2818,14 @@ def run_stages(phone, trace, task_key, visions, settled, *, foreground_games=Fal
                     if key in deferred_browsing:
                         unsettled_browsing.append(label)
                         deferred = True
-                        trace.record("stage_unsettled", reason=str(exc))
+                        trace.record("stage_unsettled", reason=str(exc), elapsed_seconds=round(time.monotonic() - started, 1))
                         trace.snapshot(phone, "stage-unsettled")
                         break
                     deferred_browsing.add(key)
                     deferred = True
                     stages.append((key, label, vision))
-                    trace.record("stage_deferred", reason=str(exc))
-                    print(f"{label}暂未结算，先完成后续阶段，最后再补试。", flush=True)
+                    trace.record("stage_deferred", reason=str(exc), elapsed_seconds=round(time.monotonic() - started, 1))
+                    trace.progress(f"{label}暂未结算，先完成后续阶段，最后再补试。")
                     break
                 except (ForegroundChanged, CaptureUnavailable, LandingUnconfirmed, CountUnreadable, DeviceDisconnected) as exc:
                     if attempt == 2:
@@ -2835,7 +2850,7 @@ def run_stages(phone, trace, task_key, visions, settled, *, foreground_games=Fal
         raise RoundUnsettled(f"补扫后仍未结算：{'、'.join(unsettled_browsing)}。")
     if task_key == "all":
         trace.record("all_stages_finished")
-        print("自动加次数任务各阶段已处理完毕，请以每项结算和跳过提示为准。", flush=True)
+        trace.progress("自动加次数任务各阶段已处理完毕，请以每项结算和跳过提示为准。")
 
 
 def is_game_center(image, trace):
@@ -2963,6 +2978,7 @@ def main():
     mode.add_argument("--open-game-center", action="store_true", help="返回并通过游戏中心链接进入首页")
     parser.add_argument("--allow-app-launch", action="store_true",
                         help="本次执行可为已核对的任务目标点击系统启动提示的「始终允许」")
+    parser.add_argument("--quiet", action="store_true", help="执行时只输出起止和需人工处理的信息")
     parser.add_argument("--serial", help="ADB USB 真机序列号，省略时选择唯一已授权的真机")
     parser.add_argument("--task", choices=("all", *(task.key for task in TASKS), "games", *TIMED_SECONDS, "timed", "appjump", "elephant"), default="all")
     args = parser.parse_args()
@@ -2990,7 +3006,9 @@ def main():
                 open_game_center(phone, trace)
                 return 0
             trace = Trace("execute" if args.execute else "offline" if args.image else "preview",
-                          allow_app_launch=args.allow_app_launch)
+                          allow_app_launch=args.allow_app_launch, quiet=args.quiet)
+            if args.execute and args.quiet:
+                print(f"开始执行 {args.task}。", flush=True)
             visions = [Vision(task) for task in TASKS if args.task in {"all", task.key}]
             phone = None if args.image else Phone(args.serial)
             if args.execute:

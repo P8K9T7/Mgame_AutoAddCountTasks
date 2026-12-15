@@ -6,7 +6,8 @@ param(
     [string]$Serial,
     [ValidateSet('all', 'page', 'goods', 'promo', 'games', 'browse10', 'play20', 'listen30', 'watch60', 'timed', 'appjump', 'elephant')][string]$Task = 'all',
     [string]$Python,
-    [switch]$AllowAppLaunch
+    [switch]$AllowAppLaunch,
+    [switch]$Quiet
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,6 +31,7 @@ foreach ($candidate in $candidates) {
             if ($Serial) { $arguments += @('--serial', $Serial) }
             if ($Execute) { $arguments += '--execute' }
             if ($AllowAppLaunch) { $arguments += '--allow-app-launch' }
+            if ($Quiet) { $arguments += '--quiet' }
             if ($ReturnMgame) { $arguments += '--return-mgame' }
             if ($OpenGameCenter) { $arguments += '--open-game-center' }
             if ($Image) { $arguments += @('--image', $Image) }
