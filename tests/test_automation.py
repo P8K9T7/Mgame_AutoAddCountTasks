@@ -64,6 +64,31 @@ class AutomationTests(unittest.TestCase):
             appjump = trace.execution_summary()["stages"]["appjump"]
         self.assertEqual(appjump, {"progress": "7/7", "recoveries": 1, "initial_total": 8})
 
+    def test_summary_reads_final_chances_from_stage_screenshot_only(self):
+        frame = helper.np.zeros((2400, 1080, 3), dtype=helper.np.uint8)
+        component = (helper.MGAME, "TaskList")
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(helper, "ROOT", Path(directory)),
+            patch.object(helper.Vision, "match", side_effect=[True, None]),
+            patch.object(helper, "recognize_timed_count", return_value=149) as recognize,
+        ):
+            trace = helper.Trace("execute", quiet=True)
+            trace.record("stage_started", stage="appjump")
+            trace.snapshot(self.phone, "stage-end", image=frame, component=component)
+            summary = trace.execution_summary()
+            self.assertEqual(summary["ending_screenshot"], "screen-001-stage-end.jpg")
+            self.assertEqual(summary["ending_chances"], 149)
+
+            trace.record("stage_started", stage="page")
+            trace.snapshot(self.phone, "stage-end", image=frame, component=component)
+            summary = trace.execution_summary()
+            self.assertEqual(summary["ending_screenshot"], "screen-002-stage-end.jpg")
+            self.assertNotIn("ending_chances", summary)
+
+        recognize.assert_called_once()
+        self.phone.capture.assert_not_called()
+
     def test_execution_summary_accumulates_deferred_stage_time_and_recoveries(self):
         with TemporaryDirectory() as directory, patch.object(helper, "ROOT", Path(directory)):
             trace = helper.Trace("execute")
@@ -1097,6 +1122,23 @@ class AutomationTests(unittest.TestCase):
             self.assertEqual(helper.app_jump_progress(image, title, self.trace), (3, 7))
         self.assertEqual(command.call_count, 3)
 
+    def test_app_jump_finds_the_two_truncated_app_labels(self):
+        title = (190, 1530, 570, 1570)
+        frame = helper.np.zeros((2400, 1080, 3), dtype=helper.np.uint8)
+        layout = json.dumps([
+            {"text": "去 百 度 极 速 片", "box": [33, 126, 330, 178]},
+            {"text": "跳 转 头 条 极", "box": [31, 2288, 305, 2340]},
+            {"text": "百度其他应用", "box": [32, 420, 307, 475]},
+        ])
+        button = (900, 2200, 1010, 2260)
+        self.vision.match.side_effect = [None, button, None, button]
+        with patch.object(helper, "read_ocr", return_value=layout):
+            result = helper.app_jump_cards(frame, title, self.vision, self.trace)
+        self.assertEqual(result, {
+            helper.APP_JUMP_TARGETS["百度极速版"]: ("百度极速版", "go", button),
+            helper.APP_JUMP_TARGETS["头条极速"]: ("头条极速", "go", button),
+        })
+
     def test_app_jump_waits_for_shuqi_startup_then_counts_ten_seconds(self):
         package = helper.APP_JUMP_TARGETS["书旗小说"]
         loaded = helper.np.full((2400, 1080, 3), 255, dtype=helper.np.uint8)
@@ -1135,7 +1177,7 @@ class AutomationTests(unittest.TestCase):
             patch.object(helper, "find_app_jump_list", return_value=(image, title)),
             patch.object(helper, "app_jump_title", return_value=title),
             patch.object(helper, "app_jump_progress", side_effect=[(6, 7), (6, 7), (6, 7), (7, 7)]),
-            patch.object(helper, "app_jump_cards", side_effect=[go, go, go, claim, claim]),
+            patch.object(helper, "app_jump_cards", side_effect=[go, go, go, claim, claim, {}]),
             patch.object(helper, "visit_app_jump", return_value=True) as visit,
         ):
             helper.finish_app_jump(self.phone, self.vision, self.trace, set())
@@ -1162,7 +1204,7 @@ class AutomationTests(unittest.TestCase):
             patch.object(helper, "find_app_jump_list", return_value=(image, title)),
             patch.object(helper, "app_jump_title", return_value=title),
             patch.object(helper, "app_jump_progress", side_effect=[(7, 8)] * 5 + [(8, 8)]),
-            patch.object(helper, "app_jump_cards", side_effect=[go, go, go, go, go, claim, claim]),
+            patch.object(helper, "app_jump_cards", side_effect=[go, go, go, go, go, claim, claim, {}]),
             patch.object(helper, "visit_app_jump", return_value=True) as visit,
             patch.object(helper, "finish_task") as daily,
         ):
@@ -1173,6 +1215,61 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(self.phone.tap.call_count, 2)
         daily.assert_not_called()
         self.trace.record.assert_any_call("app_jump_result", package=package, before=7, after=8)
+
+    def test_app_jump_confirms_a_changed_total_before_tapping_another_card(self):
+        package = "com.baidu.BaiduMap"
+        image = object()
+        fresh = object()
+        title = (190, 900, 490, 935)
+        button = (900, 2200, 1010, 2260)
+        go = {package: ("百度地图", "go", button)}
+        claim = {package: ("百度地图", "claim", button)}
+        for verified_total in (8, 7):
+            with self.subTest(verified_total=verified_total):
+                self.phone.reset_mock()
+                self.trace.reset_mock()
+                self.phone.adb_call.return_value = f"package:{package}\n".encode()
+                self.phone.frame.return_value = fresh
+                with (
+                    patch.object(helper, "time", Clock()),
+                    patch.object(helper, "game60_panel", return_value=image),
+                    patch.object(helper, "find_app_jump_list", return_value=(image, title)),
+                    patch.object(helper, "app_jump_title", return_value=title),
+                    patch.object(helper, "app_jump_progress",
+                                 side_effect=[(6, 7), (7, 8), (7, verified_total), (8, 8)]) as progress,
+                    patch.object(helper, "app_jump_cards", side_effect=[go, go, claim, claim, {}]),
+                    patch.object(helper, "visit_app_jump", return_value=True),
+                ):
+                    if verified_total == 8:
+                        helper.finish_app_jump(self.phone, self.vision, self.trace, set())
+                        self.trace.record.assert_any_call("app_jump_total_changed", before=7, after=8, completed=7)
+                        self.trace.record.assert_any_call("app_jump_progress", completed=8, total=8)
+                        self.assertEqual(self.phone.tap.call_count, 2)
+                    else:
+                        with self.assertRaises(helper.CountUnreadable):
+                            helper.finish_app_jump(self.phone, self.vision, self.trace, set())
+                        self.phone.tap.assert_called_once()
+                    progress.assert_any_call(fresh, title, self.trace, reuse=False)
+
+    def test_app_jump_claims_a_visible_reward_even_when_the_progress_is_full(self):
+        package = "com.baidu.searchbox.lite"
+        title = (190, 900, 490, 935)
+        button = (900, 2200, 1010, 2260)
+        claim = {package: ("百度极速版", "claim", button)}
+        image = object()
+        with (
+            patch.object(helper, "time", Clock()),
+            patch.object(helper, "game60_panel", return_value=image),
+            patch.object(helper, "find_app_jump_list", return_value=(image, title)),
+            patch.object(helper, "app_jump_title", return_value=title),
+            patch.object(helper, "app_jump_progress", return_value=(7, 7)),
+            patch.object(helper, "app_jump_cards", side_effect=[claim, claim, {}]),
+            patch.object(helper, "visit_app_jump") as visit,
+        ):
+            helper.finish_app_jump(self.phone, self.vision, self.trace, set())
+        self.phone.tap.assert_called_once_with(helper.center(button))
+        visit.assert_not_called()
+        self.trace.record.assert_any_call("app_jump_result", package=package, before=7, after=7)
 
     def test_app_jump_does_not_restart_mgame_a_second_time(self):
         with patch.object(helper, "finish_app_jump", side_effect=helper.RoundUnsettled("pending")) as finish:

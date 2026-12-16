@@ -663,6 +663,13 @@ class Trace:
                     summary["usb_waits"] += 1
                 if event == "stopped":
                     summary["stop_reason"] = entry["reason"]
+                if event == "stage_started":
+                    summary.pop("ending_screenshot", None)
+                    summary.pop("ending_chances", None)
+                if event == "screenshot" and entry.get("state") == "stage-end":
+                    summary["ending_screenshot"] = entry["file"]
+                    if "chances" in entry:
+                        summary["ending_chances"] = entry["chances"]
                 if "stage" not in entry:
                     continue
                 stage = stages.setdefault(entry["stage"], {})
@@ -698,7 +705,13 @@ class Trace:
             if not ok:
                 raise Stop("无法编码诊断截图。")
             (self.directory / filename).write_bytes(data.tobytes())
-            self.record("screenshot", state=state, component=component, file=filename)
+            evidence = {}
+            if (state == "stage-end" and component and component[0] == MGAME and image.shape[1::-1] == SIZE
+                    and Vision().match(image, "panel", (270, 555, 800, 688))):
+                chances = recognize_timed_count(image)
+                if chances is not None:
+                    evidence["chances"] = chances
+            self.record("screenshot", state=state, component=component, file=filename, **evidence)
         except (Stop, OSError, cv2.error) as exc:
             self.record("screenshot_unavailable", state=state, component=component, reason=str(exc))
 
@@ -2565,11 +2578,11 @@ def find_app_jump_list(phone, vision, image):
     raise Stop("未能确认跳转登录 APP 的任务区域。")
 
 
-def app_jump_progress(image, title, trace):
+def app_jump_progress(image, title, trace, *, reuse=True):
     _, top, right, bottom = title
     filename = "app-jump-progress.png"
     values = read_progress_values(trace, crop(image, (right, top - 10, right + 160, bottom + 10)),
-                                  filename, reuse=True)
+                                  filename, reuse=reuse)
     if len(values) != 1:
         trace.ocr_samples.pop(filename, None)
         raise CountUnreadable("未识别到跳转登录 APP 的进度和任务总数。")
@@ -2586,9 +2599,11 @@ def app_jump_cards(image, title, vision, trace):
     labels = cv2.resize(labels, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
     result = read_ocr(trace, labels, "app-jump-cards.png", layout=True, reuse=True)
     right_start = bottom - top + divider.shape[0]
+    clipped_prefixes = {"百度极速版": "百度极速", "头条极速": "头条极"}
     cards = {}
     for line in json.loads(result):
         label = re.sub(r"\s+", "", line["text"]).casefold().replace("白度极速版", "百度极速版")
+        name_label = label.removeprefix("去").removeprefix("跳转")
         y = round(line["box"][1] / 2)
         if y >= right_start:
             left, y = 876, y - right_start
@@ -2598,7 +2613,9 @@ def app_jump_cards(image, title, vision, trace):
             continue
         y += top
         for name, package in APP_JUMP_TARGETS.items():
-            if name.casefold() not in label and not (name == "猫耳FM" and "猫fm" in label):
+            prefix = clipped_prefixes.get(name)
+            if (name.casefold() not in label and not (prefix and name_label.startswith(prefix))
+                    and not (name == "猫耳FM" and "猫fm" in label)):
                 continue
             region = (left, y - 12, left + 160, min(y + 107, 2330))
             claim = vision.match(image, "app_jump_claim", region, 0.88, competing="app_jump_go")
@@ -2703,14 +2720,21 @@ def finish_app_jump(phone, vision, trace, attempted):
             image, title = result
             completed, total = app_jump_progress(image, title, trace)
             if task_total is not None and total != task_total:
-                raise Stop(f"跳转登录 APP 的任务总数已变化：{task_total} → {total}。")
+                image = phone.frame()
+                title = app_jump_title(image, vision)
+                if title is None:
+                    raise LandingUnconfirmed("任务总数变化后未能重新定位跳转登录 APP 列表。")
+                verified_completed, verified_total = app_jump_progress(image, title, trace, reuse=False)
+                if total != verified_total:
+                    raise CountUnreadable(f"跳转登录 APP 总数两次读数不一致：{total}、{verified_total}。")
+                completed = verified_completed
+                trace.record("app_jump_total_changed", before=task_total, after=total, completed=completed)
             task_total = total
-            if completed == total:
-                break
             cards = app_jump_cards(image, title, vision, trace)
+            claimable = any(action == "claim" for _, action, _ in cards.values())
             candidates = [(package, name, action) for package, (name, action, _) in cards.items()
-                          if (package, action) not in attempted]
-            if candidates or pending is None or refresh == 2:
+                          if (package, action) not in attempted and (completed < total or action == "claim")]
+            if candidates or (completed == total and not claimable) or pending is None or refresh == 2:
                 break
             trace.record("app_jump_settlement_wait", package=pending, progress=completed)
             time.sleep(1.5)
@@ -2719,11 +2743,14 @@ def finish_app_jump(phone, vision, trace, attempted):
         if pending is not None:
             trace.record("app_jump_result", package=pending, before=previous, after=completed)
         trace.record("app_jump_progress", completed=completed, total=total)
-        if completed == total:
+        if completed == total and not claimable:
             trace.progress(f"跳转登录 APP 任务已核对完成 {completed}/{total}。")
             return
         if not candidates:
-            message = f"跳转登录 APP 已核对到 {completed}/{total}，当前没有可继续的已识别入口。"
+            if claimable:
+                message = f"跳转登录 APP 已核对到 {completed}/{total}，仍有可领取奖励未结算。"
+            else:
+                message = f"跳转登录 APP 已核对到 {completed}/{total}，当前没有可继续的已识别入口。"
             if visited:
                 raise RoundUnsettled(message)
             raise Stop(message)
