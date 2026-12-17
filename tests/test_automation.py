@@ -64,6 +64,27 @@ class AutomationTests(unittest.TestCase):
             appjump = trace.execution_summary()["stages"]["appjump"]
         self.assertEqual(appjump, {"progress": "7/7", "recoveries": 1, "initial_total": 8})
 
+    def test_daily_runs_daily_stages_then_app_jump_in_one_trace(self):
+        visions = [self.vision]
+        settled = {"page"}
+        with patch.object(helper, "run_stages") as run:
+            self.assertFalse(helper.run_requested_tasks(self.phone, self.trace, "daily", visions, settled))
+        self.assertEqual([entry.args for entry in run.call_args_list], [
+            (self.phone, self.trace, "all", visions, settled),
+            (self.phone, self.trace, "appjump", [], set()),
+        ])
+        self.trace.record.assert_called_once_with("phase_transition", previous="all", next="appjump")
+
+    def test_daily_records_pending_verification_and_still_runs_app_jump(self):
+        self.trace.stage = "browse10"
+        with patch.object(helper, "run_stages", side_effect=[helper.VerificationRequired("pending"), None]) as run:
+            self.assertTrue(helper.run_requested_tasks(self.phone, self.trace, "daily", [], set()))
+
+        self.assertEqual([entry.args[2] for entry in run.call_args_list], ["all", "appjump"])
+        self.trace.record.assert_any_call("phase_pending", reason="pending")
+        self.trace.snapshot.assert_called_once_with(self.phone, "phase-pending")
+        self.phone.recover_mgame_main.assert_called_once()
+
     def test_summary_reads_final_chances_from_stage_screenshot_only(self):
         frame = helper.np.zeros((2400, 1080, 3), dtype=helper.np.uint8)
         component = (helper.MGAME, "TaskList")
@@ -1272,12 +1293,21 @@ class AutomationTests(unittest.TestCase):
         self.trace.record.assert_any_call("app_jump_result", package=package, before=7, after=7)
 
     def test_app_jump_does_not_restart_mgame_a_second_time(self):
-        with patch.object(helper, "finish_app_jump", side_effect=helper.RoundUnsettled("pending")) as finish:
+        attempted_snapshots = []
+
+        def unresolved(_phone, _vision, _trace, attempted):
+            attempted_snapshots.append(attempted.copy())
+            attempted.update({("com.UCMobile", "go"), ("cn.missevan", "claim")})
+            raise helper.RoundUnsettled("pending")
+
+        with patch.object(helper, "finish_app_jump", side_effect=unresolved) as finish:
             with self.assertRaises(helper.RoundUnsettled):
                 helper.run_stages(self.phone, self.trace, "appjump", [], set())
 
         self.phone.restart_mgame.assert_called_once()
         self.assertEqual(finish.call_count, 2)
+        self.assertEqual(attempted_snapshots, [set(), {("cn.missevan", "claim")}])
+        self.trace.record.assert_any_call("app_jump_visit_retry_enabled", packages=["com.UCMobile"])
 
     def test_webview_closure_has_a_limit(self):
         self.phone.frame.return_value = "unknown"

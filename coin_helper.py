@@ -661,8 +661,16 @@ class Trace:
                 event = entry["event"]
                 if event == "usb_reconnect_wait":
                     summary["usb_waits"] += 1
+                if event in {"run_finished", "stopped"}:
+                    summary["status"] = entry.get("status", "completed") if event == "run_finished" else "stopped"
+                    if "elapsed_seconds" in entry:
+                        summary["elapsed_seconds"] = entry["elapsed_seconds"]
+                if event == "phase_pending":
+                    summary["pending_phase"] = {"stage": entry["stage"], "reason": entry["reason"]}
                 if event == "stopped":
                     summary["stop_reason"] = entry["reason"]
+                    if "stage" in entry:
+                        summary["stop_stage"] = entry["stage"]
                 if event == "stage_started":
                     summary.pop("ending_screenshot", None)
                     summary.pop("ending_chances", None)
@@ -670,6 +678,10 @@ class Trace:
                     summary["ending_screenshot"] = entry["file"]
                     if "chances" in entry:
                         summary["ending_chances"] = entry["chances"]
+                if event == "screenshot" and entry.get("state") == "stopped":
+                    summary["stop_screenshot"] = entry["file"]
+                if event == "screenshot" and entry.get("state") == "phase-pending":
+                    summary["pending_screenshot"] = entry["file"]
                 if "stage" not in entry:
                     continue
                 stage = stages.setdefault(entry["stage"], {})
@@ -2825,6 +2837,7 @@ def run_stages(phone, trace, task_key, visions, settled, *, foreground_games=Fal
                     break
                 except VerificationRequired as exc:
                     if task_key != "all" or key != "browse10" or deferred_verification:
+                        trace.record("stage_unsettled", reason=str(exc), elapsed_seconds=round(time.monotonic() - started, 1))
                         raise
                     deferred_verification = deferred = True
                     stages.append((key, label, vision))
@@ -2839,6 +2852,10 @@ def run_stages(phone, trace, task_key, visions, settled, *, foreground_games=Fal
                         trace.record("app_jump_restart_mgame", reason=str(exc))
                         trace.progress("跳转奖励暂未刷新，重开美团后重新核对。")
                         phone.restart_mgame(vision, trace)
+                        retryable = {entry for entry in app_jump_attempted if entry[1] == "go"}
+                        app_jump_attempted.difference_update(retryable)
+                        if retryable:
+                            trace.record("app_jump_visit_retry_enabled", packages=sorted(package for package, _ in retryable))
                         continue
                     if task_key != "all" or key not in {task.key for task in TASKS}:
                         raise
@@ -2996,6 +3013,27 @@ def open_game_center(phone, trace):
     raise Stop("未确认游戏中心首页，请查看程序导航截图。")
 
 
+def run_requested_tasks(phone, trace, task_key, visions, settled):
+    if task_key != "daily":
+        run_stages(phone, trace, task_key, visions, settled)
+        return False
+
+    pending = False
+    try:
+        run_stages(phone, trace, "all", visions, settled)
+    except VerificationRequired as exc:
+        if trace.stage != "browse10":
+            raise
+        pending = True
+        trace.record("phase_pending", reason=str(exc))
+        trace.snapshot(phone, "phase-pending")
+        phone.recover_mgame_main(Vision(), trace)
+        trace.stage = None
+    trace.record("phase_transition", previous="all", next="appjump")
+    run_stages(phone, trace, "appjump", [], set())
+    return pending
+
+
 def main():
     parser = argparse.ArgumentParser(description="自动加次数任务 · Mgame 本地助手")
     mode = parser.add_mutually_exclusive_group()
@@ -3007,13 +3045,16 @@ def main():
                         help="本次执行可为已核对的任务目标点击系统启动提示的「始终允许」")
     parser.add_argument("--quiet", action="store_true", help="执行时只输出起止和需人工处理的信息")
     parser.add_argument("--serial", help="ADB USB 真机序列号，省略时选择唯一已授权的真机")
-    parser.add_argument("--task", choices=("all", *(task.key for task in TASKS), "games", *TIMED_SECONDS, "timed", "appjump", "elephant"), default="all")
+    parser.add_argument("--task", choices=("daily", "all", *(task.key for task in TASKS), "games", *TIMED_SECONDS, "timed", "appjump", "elephant"), default="all")
     args = parser.parse_args()
     if args.allow_app_launch and not args.execute:
         parser.error("--allow-app-launch 需要与 --execute 一起使用。")
+    if args.task == "daily" and not args.execute:
+        parser.error("--task daily 需要与 --execute 一起使用。")
 
     trace = None
     phone = None
+    started = time.monotonic()
     try:
         ROOT.mkdir(parents=True, exist_ok=True)
         with (ROOT / "session.lock").open("a+b") as lock:
@@ -3034,9 +3075,11 @@ def main():
                 return 0
             trace = Trace("execute" if args.execute else "offline" if args.image else "preview",
                           allow_app_launch=args.allow_app_launch, quiet=args.quiet)
-            if args.execute and args.quiet:
-                print(f"开始执行 {args.task}。", flush=True)
-            visions = [Vision(task) for task in TASKS if args.task in {"all", task.key}]
+            if args.execute:
+                trace.record("run_started", task=args.task, quiet=args.quiet)
+                if args.quiet:
+                    print(f"开始执行 {args.task}。运行记录：{trace.directory}", flush=True)
+            visions = [Vision(task) for task in TASKS if args.task in {"daily", "all", task.key}]
             phone = None if args.image else Phone(args.serial)
             if args.execute:
                 settled = set()
@@ -3063,7 +3106,10 @@ def main():
                             trace.record("task_complete", task=vision.task.key, evidence="final_reward_dialog")
                             settled.add(vision.task.key)
                         break
-                run_stages(phone, trace, args.task, visions, settled)
+                pending = run_requested_tasks(phone, trace, args.task, visions, settled)
+                trace.record("run_finished", task=args.task, status="pending" if pending else "completed",
+                             elapsed_seconds=round(time.monotonic() - started, 2))
+                return 2 if pending else 0
             else:
                 image = load_image(args.image) if args.image else phone.frame()
                 check_size(image)
@@ -3111,7 +3157,7 @@ def main():
         return 0
     except (Stop, OSError, ValueError, KeyError, cv2.error) as exc:
         if trace:
-            trace.record("stopped", reason=str(exc))
+            trace.record("stopped", reason=str(exc), elapsed_seconds=round(time.monotonic() - started, 2))
             if phone is not None and (args.execute or args.open_game_center):
                 trace.snapshot(phone, "stopped")
         print(f"已停止：{exc}", file=sys.stderr)

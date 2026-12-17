@@ -22,14 +22,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -Task listen30 -Ex
 # 单独回测跳转登录 APP 领奖励，也可双击跳转登录APP领奖励.cmd
 powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -Task appjump -Execute
 
-# 依次执行八个日常阶段，仅关注关键状态
-powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -Task all -Execute -Quiet
+# 一次执行八个日常阶段和 APP 跳转，仅关注关键状态
+powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -Task daily -Execute -Quiet
 
 # 单独导航到游戏中心
 powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -OpenGameCenter
 ```
 
 ## 当前项目记忆
+
+12 月 18 日日常 **34 分 03 秒**，7 个阶段完整结算，10 秒浏览 6 项到账，末图 **138 次**。小象超市 +2 待验证。程序在同一日常进程补齐浏览页面 5/5，8 项 60 秒游戏均到账。日常中途无需 Agent 续跑或人工手机操作。[12 月 18 日回测](项目状态.md#2026-12-18-真机效率回测)
+
+APP 跳转因日常待验证而单独启动，随后因 UC 浏览器无响应从 7/8 补跑一次，完成 **8/8**。末图 **157 次**，全轮由 Agent 启动两个续跑进程，人工手机操作和 USB 重连均为 0。
 
 12 月 17 日日常单进程 **35 分 30 秒**，8 个阶段全部结算，截图核对次数 **4 → 136**。比上次多 3 分 03 秒，当天多 1 项 60 秒游戏。日常执行期间 Agent 续跑、人工操作和 USB 断线均为 0。[12 月 17 日回测](项目状态.md#2026-12-17-真机效率回测)
 
@@ -98,6 +102,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -OpenGameCenter
 - 提交前检查 `git diff --check`。代码有变化时先跑 Python 语法检查，再验证改动涉及的阶段。回测报告写明完成进度、实际到账次数、人工介入和日志路径。保留提交所需的局部模板，运行日志、完整截图和本机环境由 `.gitignore` 排除。
 
 ## 优化日志
+
+### 2026-12-18
+
+- 无人值守全量入口为 `-Task daily -Execute -Quiet`，`phase_transition` 记录日常阶段切到 APP 跳转的时刻。启动后按输出的运行目录定位 `events.jsonl`，结束后读取 `status` 和 `elapsed_seconds`。停机时通过 `stop_stage`、`stop_reason` 和 `stop_screenshot` 区分断点。`-Task all` 仍可单独回测八个日常阶段。
+- 日常 10 秒浏览还有待验证项时，`daily` 保留 `pending_phase` 和 `pending_screenshot`，回到主界面继续 APP 跳转。两段处理结束后以 `status=pending` 和退出码 2 提示仍有任务待结算。独立阶段如另有停机，摘要同时保留原待验证项。待验证续跑分支通过离线测试。
+- 自动重开 Mgame 后，只恢复仍显示「去完成」的访问候选，保留已尝试领取的记录。用 `app_jump_visit_retry_enabled` 查看可重新打开的 APP。UC 补跑路径经真机确认，原进程自动重开后补跑经离线验证。
 
 ### 2026-12-17
 
