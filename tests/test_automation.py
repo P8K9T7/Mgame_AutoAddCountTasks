@@ -43,6 +43,10 @@ class AutomationTests(unittest.TestCase):
         with TemporaryDirectory() as directory, patch.object(helper, "ROOT", Path(directory)):
             trace = helper.Trace("execute")
             trace.stage = "browse10"
+            trace.record("run_started", task="daily")
+            trace.record("stage_started")
+            self.assertEqual(trace.execution_summary()["status"], "running")
+            self.assertEqual(trace.execution_summary()["active_stage"], "browse10")
             trace.record("stage_recovery", reason="recoverable")
             trace.record("usb_reconnect_wait")
             trace.record("timed_confirmed", after=302)
@@ -53,6 +57,8 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(summary["last_confirmed_chances"], 302)
         self.assertEqual(summary["usb_waits"], 1)
         self.assertEqual(summary["stop_reason"], "pending verification")
+        self.assertEqual(summary["status"], "stopped")
+        self.assertNotIn("active_stage", summary)
 
     def test_execution_summary_preserves_app_jump_total_changes(self):
         with TemporaryDirectory() as directory, patch.object(helper, "ROOT", Path(directory)):
@@ -95,12 +101,15 @@ class AutomationTests(unittest.TestCase):
             patch.object(helper, "recognize_timed_count", return_value=149) as recognize,
         ):
             trace = helper.Trace("execute", quiet=True)
+            trace.stage = "appjump"
             trace.record("stage_started", stage="appjump")
             trace.snapshot(self.phone, "stage-end", image=frame, component=component)
             summary = trace.execution_summary()
             self.assertEqual(summary["ending_screenshot"], "screen-001-stage-end.jpg")
             self.assertEqual(summary["ending_chances"], 149)
+            self.assertEqual(summary["stages"]["appjump"]["ending_chances"], 149)
 
+            trace.stage = "page"
             trace.record("stage_started", stage="page")
             trace.snapshot(self.phone, "stage-end", image=frame, component=component)
             summary = trace.execution_summary()
@@ -1245,7 +1254,7 @@ class AutomationTests(unittest.TestCase):
         button = (900, 2200, 1010, 2260)
         go = {package: ("百度地图", "go", button)}
         claim = {package: ("百度地图", "claim", button)}
-        for verified_total in (8, 7):
+        for verified_total in (8, 7, 9):
             with self.subTest(verified_total=verified_total):
                 self.phone.reset_mock()
                 self.trace.reset_mock()
@@ -1257,14 +1266,18 @@ class AutomationTests(unittest.TestCase):
                     patch.object(helper, "find_app_jump_list", return_value=(image, title)),
                     patch.object(helper, "app_jump_title", return_value=title),
                     patch.object(helper, "app_jump_progress",
-                                 side_effect=[(6, 7), (7, 8), (7, verified_total), (8, 8)]) as progress,
+                                 side_effect=[(6, 7), (7, 8), (7, verified_total),
+                                              (verified_total, verified_total)]) as progress,
                     patch.object(helper, "app_jump_cards", side_effect=[go, go, claim, claim, {}]),
                     patch.object(helper, "visit_app_jump", return_value=True),
                 ):
-                    if verified_total == 8:
+                    if verified_total in {7, 8}:
                         helper.finish_app_jump(self.phone, self.vision, self.trace, set())
-                        self.trace.record.assert_any_call("app_jump_total_changed", before=7, after=8, completed=7)
-                        self.trace.record.assert_any_call("app_jump_progress", completed=8, total=8)
+                        if verified_total == 8:
+                            self.trace.record.assert_any_call("app_jump_total_changed", before=7, after=8, completed=7)
+                        else:
+                            self.trace.record.assert_any_call("app_jump_total_recaptured", observed=8, confirmed=7, completed=7)
+                        self.trace.record.assert_any_call("app_jump_progress", completed=verified_total, total=verified_total)
                         self.assertEqual(self.phone.tap.call_count, 2)
                     else:
                         with self.assertRaises(helper.CountUnreadable):

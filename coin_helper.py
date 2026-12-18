@@ -661,8 +661,16 @@ class Trace:
                 event = entry["event"]
                 if event == "usb_reconnect_wait":
                     summary["usb_waits"] += 1
+                if event == "run_started":
+                    summary.update(task=entry["task"], status="running", started_at=entry["time"])
+                if event == "phase_transition":
+                    summary["last_phase_transition"] = {
+                        "previous": entry["previous"], "next": entry["next"], "at": entry["time"],
+                    }
                 if event in {"run_finished", "stopped"}:
                     summary["status"] = entry.get("status", "completed") if event == "run_finished" else "stopped"
+                    summary["ended_at"] = entry["time"]
+                    summary.pop("active_stage", None)
                     if "elapsed_seconds" in entry:
                         summary["elapsed_seconds"] = entry["elapsed_seconds"]
                 if event == "phase_pending":
@@ -672,6 +680,7 @@ class Trace:
                     if "stage" in entry:
                         summary["stop_stage"] = entry["stage"]
                 if event == "stage_started":
+                    summary["active_stage"] = entry["stage"]
                     summary.pop("ending_screenshot", None)
                     summary.pop("ending_chances", None)
                 if event == "screenshot" and entry.get("state") == "stage-end":
@@ -687,6 +696,10 @@ class Trace:
                 stage = stages.setdefault(entry["stage"], {})
                 if event in stage_results and "elapsed_seconds" in entry:
                     stage["elapsed_seconds"] = round(stage.get("elapsed_seconds", 0) + entry["elapsed_seconds"], 1)
+                if event in stage_results:
+                    summary.pop("active_stage", None)
+                if event == "screenshot" and entry.get("state") == "stage-end" and "chances" in entry:
+                    stage["ending_chances"] = entry["chances"]
                 if event in {"stage_deferred", "stage_unsettled"}:
                     stage["pending"] = entry["reason"]
                 elif event == "stage_finished":
@@ -2737,10 +2750,14 @@ def finish_app_jump(phone, vision, trace, attempted):
                 if title is None:
                     raise LandingUnconfirmed("任务总数变化后未能重新定位跳转登录 APP 列表。")
                 verified_completed, verified_total = app_jump_progress(image, title, trace, reuse=False)
-                if total != verified_total:
+                if total == verified_total:
+                    trace.record("app_jump_total_changed", before=task_total, after=total, completed=verified_completed)
+                elif verified_total == task_total:
+                    trace.record("app_jump_total_recaptured", observed=total, confirmed=verified_total,
+                                 completed=verified_completed)
+                else:
                     raise CountUnreadable(f"跳转登录 APP 总数两次读数不一致：{total}、{verified_total}。")
-                completed = verified_completed
-                trace.record("app_jump_total_changed", before=task_total, after=total, completed=completed)
+                completed, total = verified_completed, verified_total
             task_total = total
             cards = app_jump_cards(image, title, vision, trace)
             claimable = any(action == "claim" for _, action, _ in cards.values())
