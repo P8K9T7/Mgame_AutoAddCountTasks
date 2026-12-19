@@ -653,6 +653,9 @@ class Trace:
             "ad_recovery": "ad_recoveries",
             "game60_recovery": "game_return_recoveries",
             "browse_round_restarting": "round_restarts",
+            "app_jump_total_recaptured": "total_recaptures",
+            "app_jump_total_changed": "total_changes",
+            "app_start_declined": "launch_prompts_declined",
         }
         stage_results = {"stage_deferred", "stage_unsettled", "stage_finished"}
         with (self.directory / "events.jsonl").open(encoding="utf-8") as log:
@@ -667,6 +670,8 @@ class Trace:
                     summary["last_phase_transition"] = {
                         "previous": entry["previous"], "next": entry["next"], "at": entry["time"],
                     }
+                    if "elapsed_seconds" in entry:
+                        summary["last_phase_transition"]["elapsed_seconds"] = entry["elapsed_seconds"]
                 if event in {"run_finished", "stopped"}:
                     summary["status"] = entry.get("status", "completed") if event == "run_finished" else "stopped"
                     summary["ended_at"] = entry["time"]
@@ -700,10 +705,13 @@ class Trace:
                     summary.pop("active_stage", None)
                 if event == "screenshot" and entry.get("state") == "stage-end" and "chances" in entry:
                     stage["ending_chances"] = entry["chances"]
+                if event == "screenshot" and entry.get("state") in {"stage-unsettled", "phase-pending"}:
+                    stage["pending_screenshot"] = entry["file"]
                 if event in {"stage_deferred", "stage_unsettled"}:
                     stage["pending"] = entry["reason"]
                 elif event == "stage_finished":
                     stage.pop("pending", None)
+                    stage.pop("pending_screenshot", None)
                 elif event in recovery_fields:
                     field = recovery_fields[event]
                     stage[field] = stage.get(field, 0) + 1
@@ -717,6 +725,9 @@ class Trace:
                     summary["last_confirmed_chances"] = entry["after"]
                 elif event == "timed_verification_pending":
                     stage["pending_verification"] = entry["pending"]
+        pending_stages = [key for key, stage in stages.items() if "pending" in stage]
+        if pending_stages:
+            summary["pending_stages"] = pending_stages
         return summary
 
     def snapshot(self, phone, state, *, image=None, component=None):
@@ -3036,6 +3047,7 @@ def run_requested_tasks(phone, trace, task_key, visions, settled):
         return False
 
     pending = False
+    started = time.monotonic()
     try:
         run_stages(phone, trace, "all", visions, settled)
     except VerificationRequired as exc:
@@ -3046,7 +3058,8 @@ def run_requested_tasks(phone, trace, task_key, visions, settled):
         trace.snapshot(phone, "phase-pending")
         phone.recover_mgame_main(Vision(), trace)
         trace.stage = None
-    trace.record("phase_transition", previous="all", next="appjump")
+    trace.record("phase_transition", previous="all", next="appjump",
+                 elapsed_seconds=round(time.monotonic() - started, 2))
     run_stages(phone, trace, "appjump", [], set())
     return pending
 

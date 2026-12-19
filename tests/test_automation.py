@@ -79,7 +79,7 @@ class AutomationTests(unittest.TestCase):
             (self.phone, self.trace, "all", visions, settled),
             (self.phone, self.trace, "appjump", [], set()),
         ])
-        self.trace.record.assert_called_once_with("phase_transition", previous="all", next="appjump")
+        self.trace.record.assert_called_once_with("phase_transition", previous="all", next="appjump", elapsed_seconds=ANY)
 
     def test_daily_records_pending_verification_and_still_runs_app_jump(self):
         self.trace.stage = "browse10"
@@ -135,6 +135,22 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(summary["stages"]["page"],
                          {"elapsed_seconds": 20.1, "round_restarts": 1, "ad_recoveries": 1})
         self.assertEqual(summary["stages"]["games"], {"game_return_recoveries": 1})
+
+    def test_daily_summary_keeps_evidence_for_each_unsettled_stage(self):
+        with TemporaryDirectory() as directory, patch.object(helper, "ROOT", Path(directory)):
+            trace = helper.Trace("execute", quiet=True)
+            trace.record("stage_unsettled", stage="page", reason="round pending")
+            trace.record("screenshot", stage="page", state="stage-unsettled", file="page.jpg")
+            trace.record("app_start_declined", stage="page")
+            trace.record("stage_unsettled", stage="browse10", reason="verification")
+            trace.record("screenshot", stage="browse10", state="phase-pending", file="browse.jpg")
+            trace.record("run_finished", status="pending", elapsed_seconds=200)
+            summary = trace.execution_summary()
+
+        self.assertEqual(summary["pending_stages"], ["page", "browse10"])
+        self.assertEqual(summary["stages"]["page"]["pending_screenshot"], "page.jpg")
+        self.assertEqual(summary["stages"]["page"]["launch_prompts_declined"], 1)
+        self.assertEqual(summary["stages"]["browse10"]["pending_screenshot"], "browse.jpg")
 
     def test_recovery_retries_only_the_current_stage(self):
         second = MagicMock(task=helper.TASKS[1])
