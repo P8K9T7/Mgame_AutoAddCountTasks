@@ -111,6 +111,7 @@ APP 跳转因日常待验证而单独启动，随后因 UC 浏览器无响应从
 
 - `last_phase_transition.elapsed_seconds` 是日常阶段和切换前恢复的耗时。`total_recaptures` 和 `total_changes` 分别统计 APP 列表复读恢复与总数变动。
 - `pending_stages` 列出全部尚未结算的阶段，各阶段的 `pending_screenshot` 指向对应截图。`launch_prompts_declined` 统计已关闭的系统启动确认。增强后的待办摘要通过离线测试及本轮日志回放。
+- 游戏中心桌面入口提示的按钮可单独放大复读。仅在游戏中心前台且确认提示与唯一「不需要」按钮后点击，随后重新确认首屏。116 项离线测试通过。
 
 ### 2026-12-19
 

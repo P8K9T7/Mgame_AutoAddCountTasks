@@ -3008,13 +3008,25 @@ def open_game_center(phone, trace):
         result = read_ocr(trace, image, f"navigation-ocr-{step + 1}.png", layout=True)
         lines = [(re.sub(r"\s+", "", line["text"]), line["box"]) for line in json.loads(result)]
         text = "".join(label for label, _ in lines)
-        if shortcut_visible or re.search(r"桌面入[口囗]提示", text):
+        if component == center_component and (shortcut_visible or re.search(r"桌面入[口囗]提示", text)):
             if prompt_tapped:
                 time.sleep(0.8)
                 continue
             dismiss = [box for label, box in lines if label == "不需要"]
+            if not dismiss:
+                region = (120, 2070, 510, 2210)
+                button = crop(image, region)
+                enlarged = cv2.resize(button, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+                result = read_ocr(trace, enlarged, f"navigation-shortcut-dismiss-{step + 1}.png", layout=True)
+                for line in json.loads(result):
+                    if re.sub(r"\s+", "", line["text"]) == "不需要":
+                        left, top, right, bottom = line["box"]
+                        dismiss.append((region[0] + left / 2, region[1] + top / 2,
+                                        region[0] + right / 2, region[1] + bottom / 2))
             if len(dismiss) != 1:
                 raise Stop("未确认桌面入口提示的关闭按钮。")
+            if phone.foreground_component() != center_component:
+                continue
             point = center(tuple(round(value) for value in dismiss[0]))
             phone.tap(point)
             trace.record("game_center_desktop_prompt_tapped", point=point)

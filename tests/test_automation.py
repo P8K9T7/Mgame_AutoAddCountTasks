@@ -216,7 +216,8 @@ class AutomationTests(unittest.TestCase):
             self.assertFalse(helper.is_game_center(frame, self.trace))
 
     def test_game_center_requires_the_shortcut_overlay_to_clear_before_handoff(self):
-        overlay, ready = object(), object()
+        overlay = helper.np.zeros((2400, 1080, 3), dtype=helper.np.uint8)
+        ready = object()
         title = (85, 1304, 477, 1386)
         close = (953, 1186, 1010, 1245)
         self.phone.foreground_component.return_value = [helper.MGAME, helper.PROMO_WEBVIEW]
@@ -246,6 +247,23 @@ class AutomationTests(unittest.TestCase):
                 else:
                     self.phone.tap.assert_not_called()
                     self.trace.record.assert_not_called()
+
+    def test_game_center_reads_a_shortcut_button_in_its_own_region(self):
+        overlay = helper.np.zeros((2400, 1080, 3), dtype=helper.np.uint8)
+        self.phone.frame.side_effect = [overlay, object()]
+        self.phone.foreground_component.return_value = [helper.MGAME, helper.PROMO_WEBVIEW]
+        self.vision.match.return_value = None
+        title = json.dumps([{"text": "桌面入口提示", "box": [110, 1300, 460, 1370]}])
+        button = json.dumps([{"text": "不 需 要", "box": [270, 90, 530, 200]}])
+        ready = json.dumps([{"text": label, "box": [0, 0, 1, 1]} for label in helper.GAME_CENTER_LABELS])
+        with (
+            patch.object(helper, "Vision", return_value=self.vision),
+            patch.object(helper, "read_ocr", side_effect=[title, button, ready]),
+            patch.object(helper, "time", Clock()),
+        ):
+            helper.open_game_center(self.phone, self.trace)
+        self.phone.tap.assert_called_once_with((320, 2142))
+        self.trace.record.assert_any_call("game_center_ready")
 
     def test_resume_recovers_only_from_recognized_exchange_store(self):
         frame = helper.np.zeros((2400, 1080, 3), dtype=helper.np.uint8)
