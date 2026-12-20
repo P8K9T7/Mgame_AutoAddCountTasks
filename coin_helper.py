@@ -658,6 +658,8 @@ class Trace:
             "app_start_declined": "launch_prompts_declined",
         }
         stage_results = {"stage_deferred", "stage_unsettled", "stage_finished"}
+        stage_statuses = {"stage_started": "running", "stage_deferred": "deferred",
+                          "stage_unsettled": "pending", "stage_finished": "processed", "stopped": "stopped"}
         with (self.directory / "events.jsonl").open(encoding="utf-8") as log:
             for line in log:
                 entry = json.loads(line)
@@ -699,12 +701,20 @@ class Trace:
                 if "stage" not in entry:
                     continue
                 stage = stages.setdefault(entry["stage"], {})
+                if event in stage_statuses:
+                    stage["status"] = stage_statuses[event]
                 if event in stage_results and "elapsed_seconds" in entry:
                     stage["elapsed_seconds"] = round(stage.get("elapsed_seconds", 0) + entry["elapsed_seconds"], 1)
                 if event in stage_results:
                     summary.pop("active_stage", None)
-                if event == "screenshot" and entry.get("state") == "stage-end" and "chances" in entry:
-                    stage["ending_chances"] = entry["chances"]
+                if event == "screenshot" and entry.get("state") == "stage-end":
+                    stage["ending_screenshot"] = entry["file"]
+                    if "chances" in entry:
+                        stage["ending_chances"] = entry["chances"]
+                        if "starting_chances" in stage:
+                            stage["chances_delta"] = entry["chances"] - stage["starting_chances"]
+                if event == "screenshot" and entry.get("state") == "app-jump-start" and "chances" in entry:
+                    stage.setdefault("starting_chances", entry["chances"])
                 if event == "screenshot" and entry.get("state") in {"stage-unsettled", "phase-pending"}:
                     stage["pending_screenshot"] = entry["file"]
                 if event in {"stage_deferred", "stage_unsettled"}:
@@ -742,7 +752,7 @@ class Trace:
                 raise Stop("无法编码诊断截图。")
             (self.directory / filename).write_bytes(data.tobytes())
             evidence = {}
-            if (state == "stage-end" and component and component[0] == MGAME and image.shape[1::-1] == SIZE
+            if (state in {"stage-end", "app-jump-start"} and component and component[0] == MGAME and image.shape[1::-1] == SIZE
                     and Vision().match(image, "panel", (270, 555, 800, 688))):
                 chances = recognize_timed_count(image)
                 if chances is not None:
@@ -2755,6 +2765,8 @@ def finish_app_jump(phone, vision, trace, attempted):
                 raise Stop("跳转登录 APP 任务已移出列表，未核对最终进度。")
             image, title = result
             completed, total = app_jump_progress(image, title, trace)
+            if previous is None and refresh == 0:
+                trace.snapshot(phone, "app-jump-start", image=image)
             if task_total is not None and total != task_total:
                 image = phone.frame()
                 title = app_jump_title(image, vision)
@@ -2873,6 +2885,9 @@ def run_stages(phone, trace, task_key, visions, settled, *, foreground_games=Fal
                     trace.progress("浏览任务需要人工验证，已记录该项。先完成后续阶段，再核对其他浏览任务。")
                     phone.recover_mgame_main(vision, trace)
                     break
+                except RewardUnconfirmed as exc:
+                    trace.record("stage_unsettled", reason=str(exc), elapsed_seconds=round(time.monotonic() - started, 1))
+                    raise
                 except RoundUnsettled as exc:
                     if key == "appjump" and not app_jump_restarted and attempt < 2:
                         app_jump_restarted = True
@@ -3062,7 +3077,7 @@ def run_requested_tasks(phone, trace, task_key, visions, settled):
     started = time.monotonic()
     try:
         run_stages(phone, trace, "all", visions, settled)
-    except VerificationRequired as exc:
+    except (VerificationRequired, RewardUnconfirmed) as exc:
         if trace.stage != "browse10":
             raise
         pending = True

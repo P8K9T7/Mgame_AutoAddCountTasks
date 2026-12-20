@@ -53,7 +53,8 @@ class AutomationTests(unittest.TestCase):
             trace.record("timed_verification_pending", pending=1)
             trace.record("stopped", reason="pending verification")
             summary = trace.execution_summary()
-        self.assertEqual(summary["stages"]["browse10"], {"recoveries": 1, "confirmed": 1, "pending_verification": 1})
+        self.assertEqual(summary["stages"]["browse10"],
+                         {"status": "stopped", "recoveries": 1, "confirmed": 1, "pending_verification": 1})
         self.assertEqual(summary["last_confirmed_chances"], 302)
         self.assertEqual(summary["usb_waits"], 1)
         self.assertEqual(summary["stop_reason"], "pending verification")
@@ -91,6 +92,15 @@ class AutomationTests(unittest.TestCase):
         self.trace.snapshot.assert_called_once_with(self.phone, "phase-pending")
         self.phone.recover_mgame_main.assert_called_once()
 
+    def test_daily_does_not_retry_an_unconfirmed_browse_reward_before_app_jump(self):
+        self.trace.stage = "browse10"
+        error = helper.RewardUnconfirmed(138, 2, 138)
+        with patch.object(helper, "run_stages", side_effect=[error, None]) as run:
+            self.assertTrue(helper.run_requested_tasks(self.phone, self.trace, "daily", [], set()))
+        self.assertEqual([entry.args[2] for entry in run.call_args_list], ["all", "appjump"])
+        self.trace.record.assert_any_call("phase_pending", reason=str(error))
+        self.trace.snapshot.assert_called_once_with(self.phone, "phase-pending")
+
     def test_summary_reads_final_chances_from_stage_screenshot_only(self):
         frame = helper.np.zeros((2400, 1080, 3), dtype=helper.np.uint8)
         component = (helper.MGAME, "TaskList")
@@ -108,6 +118,7 @@ class AutomationTests(unittest.TestCase):
             self.assertEqual(summary["ending_screenshot"], "screen-001-stage-end.jpg")
             self.assertEqual(summary["ending_chances"], 149)
             self.assertEqual(summary["stages"]["appjump"]["ending_chances"], 149)
+            self.assertEqual(summary["stages"]["appjump"]["ending_screenshot"], "screen-001-stage-end.jpg")
 
             trace.stage = "page"
             trace.record("stage_started", stage="page")
@@ -133,7 +144,7 @@ class AutomationTests(unittest.TestCase):
             summary = trace.execution_summary()
 
         self.assertEqual(summary["stages"]["page"],
-                         {"elapsed_seconds": 20.1, "round_restarts": 1, "ad_recoveries": 1})
+                         {"status": "processed", "elapsed_seconds": 20.1, "round_restarts": 1, "ad_recoveries": 1})
         self.assertEqual(summary["stages"]["games"], {"game_return_recoveries": 1})
 
     def test_daily_summary_keeps_evidence_for_each_unsettled_stage(self):
@@ -149,8 +160,22 @@ class AutomationTests(unittest.TestCase):
 
         self.assertEqual(summary["pending_stages"], ["page", "browse10"])
         self.assertEqual(summary["stages"]["page"]["pending_screenshot"], "page.jpg")
+        self.assertEqual(summary["stages"]["page"]["status"], "pending")
         self.assertEqual(summary["stages"]["page"]["launch_prompts_declined"], 1)
         self.assertEqual(summary["stages"]["browse10"]["pending_screenshot"], "browse.jpg")
+
+    def test_app_jump_summary_distinguishes_full_progress_from_chances(self):
+        with TemporaryDirectory() as directory, patch.object(helper, "ROOT", Path(directory)):
+            trace = helper.Trace("execute", quiet=True)
+            trace.stage = "appjump"
+            trace.record("screenshot", state="app-jump-start", file="start.jpg", chances=138)
+            trace.record("screenshot", state="app-jump-start", file="retry.jpg", chances=140)
+            trace.record("app_jump_progress", completed=8, total=8)
+            trace.record("screenshot", state="stage-end", file="result.jpg", chances=138)
+            appjump = trace.execution_summary()["stages"]["appjump"]
+        self.assertEqual(appjump["progress"], "8/8")
+        self.assertEqual(appjump["starting_chances"], 138)
+        self.assertEqual(appjump["chances_delta"], 0)
 
     def test_recovery_retries_only_the_current_stage(self):
         second = MagicMock(task=helper.TASKS[1])
