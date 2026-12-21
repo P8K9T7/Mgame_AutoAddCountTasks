@@ -154,7 +154,7 @@ class AutomationTests(unittest.TestCase):
             trace.record("screenshot", stage="page", state="stage-unsettled", file="page.jpg")
             trace.record("app_start_declined", stage="page")
             trace.record("stage_unsettled", stage="browse10", reason="verification")
-            trace.record("screenshot", stage="browse10", state="phase-pending", file="browse.jpg")
+            trace.record("screenshot", stage="browse10", state="phase-pending", file="browse.jpg", chances=138)
             trace.record("run_finished", status="pending", elapsed_seconds=200)
             summary = trace.execution_summary()
 
@@ -163,6 +163,7 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(summary["stages"]["page"]["status"], "pending")
         self.assertEqual(summary["stages"]["page"]["launch_prompts_declined"], 1)
         self.assertEqual(summary["stages"]["browse10"]["pending_screenshot"], "browse.jpg")
+        self.assertEqual(summary["stages"]["browse10"]["pending_chances"], 138)
 
     def test_app_jump_summary_distinguishes_full_progress_from_chances(self):
         with TemporaryDirectory() as directory, patch.object(helper, "ROOT", Path(directory)):
@@ -185,6 +186,14 @@ class AutomationTests(unittest.TestCase):
         self.phone.recover_mgame_main.assert_called_once_with(second, self.trace)
         finished = [call.kwargs for call in self.trace.record.call_args_list if call.args[0] == "stage_finished"]
         self.assertEqual([entry["recoveries"] for entry in finished], [0, 1])
+
+    def test_game_stage_reports_persistent_verification_without_restarting(self):
+        self.phone.foreground_component.return_value = [helper.MGAME, helper.VERIFICATION_ACTIVITY]
+        with patch.object(helper, "finish_games", side_effect=helper.LandingUnconfirmed("list timeout")):
+            with self.assertRaises(helper.VerificationRequired):
+                helper.run_stages(self.phone, self.trace, "games", [], set())
+        self.phone.recover_mgame_main.assert_not_called()
+        self.trace.record.assert_any_call("verification_required", activity=helper.VERIFICATION_ACTIVITY)
 
     def test_progress_skips_ocr_only_when_fresh_pixels_and_task_match(self):
         self.trace.directory = Path("runs")

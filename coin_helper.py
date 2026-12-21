@@ -521,7 +521,8 @@ class Vision:
             target = self.match(image, "add_chances", (38, 735, 218, 872))
             return ("coins", target) if target and self.bright(crop(image, target), 185) else ("unknown", None)
         if self.match(image, "profile_tab", (900, 2250, 1045, 2350)):
-            target = self.match(image, "coins_entry", PROFILE_COINS_REGION)
+            target = (self.match(image, "coins_entry", PROFILE_COINS_REGION)
+                      or self.match(image, "coins_entry_compact", PROFILE_COINS_REGION, 0.89))
             if target:
                 return "profile", target
         return "unknown", None
@@ -696,6 +697,8 @@ class Trace:
                         summary["ending_chances"] = entry["chances"]
                 if event == "screenshot" and entry.get("state") == "stopped":
                     summary["stop_screenshot"] = entry["file"]
+                    if "chances" in entry:
+                        summary["stop_chances"] = entry["chances"]
                 if event == "screenshot" and entry.get("state") == "phase-pending":
                     summary["pending_screenshot"] = entry["file"]
                 if "stage" not in entry:
@@ -717,11 +720,14 @@ class Trace:
                     stage.setdefault("starting_chances", entry["chances"])
                 if event == "screenshot" and entry.get("state") in {"stage-unsettled", "phase-pending"}:
                     stage["pending_screenshot"] = entry["file"]
+                    if "chances" in entry:
+                        stage["pending_chances"] = entry["chances"]
                 if event in {"stage_deferred", "stage_unsettled"}:
                     stage["pending"] = entry["reason"]
                 elif event == "stage_finished":
                     stage.pop("pending", None)
                     stage.pop("pending_screenshot", None)
+                    stage.pop("pending_chances", None)
                 elif event in recovery_fields:
                     field = recovery_fields[event]
                     stage[field] = stage.get(field, 0) + 1
@@ -752,7 +758,8 @@ class Trace:
                 raise Stop("无法编码诊断截图。")
             (self.directory / filename).write_bytes(data.tobytes())
             evidence = {}
-            if (state in {"stage-end", "app-jump-start"} and component and component[0] == MGAME and image.shape[1::-1] == SIZE
+            if (state in {"stage-end", "app-jump-start", "stage-unsettled", "phase-pending", "stopped"}
+                    and component and component[0] == MGAME and image.shape[1::-1] == SIZE
                     and Vision().match(image, "panel", (270, 555, 800, 688))):
                 chances = recognize_timed_count(image)
                 if chances is not None:
@@ -2915,6 +2922,14 @@ def run_stages(phone, trace, task_key, visions, settled, *, foreground_games=Fal
                     trace.progress(f"{label}暂未结算，先完成后续阶段，最后再补试。")
                     break
                 except (ForegroundChanged, CaptureUnavailable, LandingUnconfirmed, CountUnreadable, DeviceDisconnected) as exc:
+                    if isinstance(exc, LandingUnconfirmed):
+                        component = phone.foreground_component()
+                        if component[0] == MGAME and component[1] in BROWSE_VERIFICATION_ACTIVITIES:
+                            reason = "任务列表要求验证，已记录待办。"
+                            trace.record("verification_required", activity=component[1])
+                            trace.record("stage_unsettled", reason=reason,
+                                         elapsed_seconds=round(time.monotonic() - started, 1))
+                            raise VerificationRequired(reason) from exc
                     if attempt == 2:
                         raise
                     recoveries += 1
@@ -2964,6 +2979,25 @@ def resume_browsing(phone, trace):
             time.sleep(0.4)
     image = phone.frame()
     vision = Vision()
+    if package == MGAME and component[1] in BROWSE_VERIFICATION_ACTIVITIES:
+        close = vision.match(image, "elephant_verification_close", (880, 655, 1030, 976), 0.94)
+        if phone.foreground_component() != component:
+            raise VerificationRequired("验证页已变化，请重新核对当前画面。")
+        trace.snapshot(phone, "resume-verification", image=image, component=component)
+        if close:
+            phone.tap(center(close))
+        else:
+            phone.back()
+        trace.record("resume_verification_dismissed", activity=component[1], control="close" if close else "back")
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            time.sleep(0.4)
+            current = phone.foreground_component()
+            image = phone.frame()
+            if current[0] == MGAME and (current[1] not in BROWSE_VERIFICATION_ACTIVITIES
+                                      or vision.identify(image)[0] in {"profile", "coins", "list", "task", "task_unavailable"}):
+                return image
+        raise VerificationRequired("验证提示仍在显示，已记录待处理。")
     if component == [MGAME, PROMO_LIVE]:
         trace.snapshot(phone, "resume-live", image=image, component=component)
         close_promo_live(phone, vision, trace)
@@ -2997,7 +3031,8 @@ def resume_browsing(phone, trace):
 
 
 def open_game_center(phone, trace):
-    if phone.foreground_component() == APP_START_PROMPT:
+    component = phone.foreground_component()
+    if component == APP_START_PROMPT or (component[0] == MGAME and component[1] in BROWSE_VERIFICATION_ACTIVITIES):
         resume_browsing(phone, trace)
     vision = Vision()
     center_component = [MGAME, PROMO_WEBVIEW]
