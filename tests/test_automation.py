@@ -299,6 +299,23 @@ class AutomationTests(unittest.TestCase):
         self.phone.tap.assert_called_once_with((320, 2142))
         self.trace.record.assert_any_call("game_center_ready")
 
+    def test_game_center_stops_before_reading_the_verification_overlay(self):
+        main = helper.MGAME_MAIN.split("/", 1)
+        verification = [helper.MGAME, helper.VERIFICATION_ACTIVITY]
+        self.phone.foreground_component.side_effect = [main, main, verification]
+        self.phone.frame.side_effect = [object(), object()]
+        self.vision.match.return_value = None
+        links = json.dumps([{"text": "游戏中心", "box": [600, 2100, 740, 2180]}])
+        with (
+            patch.object(helper, "Vision", return_value=self.vision),
+            patch.object(helper, "read_ocr", return_value=links) as ocr,
+            patch.object(helper, "time", Clock()),
+        ):
+            with self.assertRaises(helper.VerificationRequired):
+                helper.open_game_center(self.phone, self.trace)
+        ocr.assert_called_once()
+        self.phone.tap.assert_called_once_with((670, 2140))
+
     def test_resume_recovers_only_from_recognized_exchange_store(self):
         frame = helper.np.zeros((2400, 1080, 3), dtype=helper.np.uint8)
         home = object()

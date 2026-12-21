@@ -3038,10 +3038,17 @@ def open_game_center(phone, trace):
     center_component = [MGAME, PROMO_WEBVIEW]
     link_tapped = False
     prompt_tapped = False
+    verification_closed = False
     for step in range(8):
         image = phone.frame()
         component = phone.foreground_component()
         trace.snapshot(phone, "game-center-navigation", image=image, component=component)
+        if component[0] == MGAME and component[1] in BROWSE_VERIFICATION_ACTIVITIES:
+            if link_tapped or verification_closed:
+                raise VerificationRequired("游戏中心导航遇到验证，需先在手机上处理。")
+            resume_browsing(phone, trace)
+            verification_closed = True
+            continue
         shortcut_visible = component == center_component and vision.match(
             image, "game_center_shortcut_title", (55, 1275, 540, 1415), 0.93,
         )
