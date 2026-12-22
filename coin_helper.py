@@ -677,6 +677,8 @@ class Trace:
                         summary["last_phase_transition"]["elapsed_seconds"] = entry["elapsed_seconds"]
                 if event in {"run_finished", "stopped"}:
                     summary["status"] = entry.get("status", "completed") if event == "run_finished" else "stopped"
+                    if "exit_code" in entry:
+                        summary["exit_code"] = entry["exit_code"]
                     summary["ended_at"] = entry["time"]
                     summary.pop("active_stage", None)
                     if "elapsed_seconds" in entry:
@@ -3206,9 +3208,10 @@ def main():
                             settled.add(vision.task.key)
                         break
                 pending = run_requested_tasks(phone, trace, args.task, visions, settled)
-                trace.record("run_finished", task=args.task, status="pending" if pending else "completed",
+                exit_code = 2 if pending else 0
+                trace.record("run_finished", task=args.task, status="pending" if pending else "completed", exit_code=exit_code,
                              elapsed_seconds=round(time.monotonic() - started, 2))
-                return 2 if pending else 0
+                return exit_code
             else:
                 image = load_image(args.image) if args.image else phone.frame()
                 check_size(image)
@@ -3256,7 +3259,7 @@ def main():
         return 0
     except (Stop, OSError, ValueError, KeyError, cv2.error) as exc:
         if trace:
-            trace.record("stopped", reason=str(exc), elapsed_seconds=round(time.monotonic() - started, 2))
+            trace.record("stopped", reason=str(exc), exit_code=2, elapsed_seconds=round(time.monotonic() - started, 2))
             if phone is not None and (args.execute or args.open_game_center):
                 trace.snapshot(phone, "stopped")
         print(f"已停止：{exc}", file=sys.stderr)
