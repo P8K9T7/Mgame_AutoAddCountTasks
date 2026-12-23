@@ -1,5 +1,6 @@
 import unittest
 import json
+import subprocess
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -27,6 +28,16 @@ class AutomationTests(unittest.TestCase):
         self.trace = MagicMock()
         self.trace.allow_app_launch = False
         self.vision = MagicMock(task=helper.TASKS[0])
+
+    def test_screencap_timeout_is_retryable(self):
+        phone = helper.Phone.__new__(helper.Phone)
+
+        def stalled_screencap(*_arguments):
+            raise helper.Stop("ADB timeout") from subprocess.TimeoutExpired("screencap", 12)
+
+        phone.adb_call = stalled_screencap
+        with self.assertRaisesRegex(helper.CaptureUnavailable, "ADB 截图超时"):
+            phone.capture()
 
     def test_quiet_progress_is_silent_but_keeps_the_execution_log(self):
         with TemporaryDirectory() as directory, patch.object(helper, "ROOT", Path(directory)):

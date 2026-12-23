@@ -264,7 +264,13 @@ class Phone:
             raise ForegroundChanged("请把Mgame放在前台。")
 
     def capture(self, *, calibrated=True):
-        image = decode(self.adb_call("exec-out", "screencap", "-p"))
+        try:
+            data = self.adb_call("exec-out", "screencap", "-p")
+        except Stop as exc:
+            if isinstance(exc.__cause__, subprocess.TimeoutExpired):
+                raise CaptureUnavailable("ADB 截图超时，等待重新核对手机画面。") from exc
+            raise
+        image = decode(data)
         width, height = image.shape[1::-1]
         if calibrated and (width, height) != SIZE:
             raise CaptureUnavailable(f"截图暂为 {width}×{height}，等待 1080×2400 竖屏恢复。")
@@ -669,6 +675,8 @@ class Trace:
                     summary["usb_waits"] += 1
                 if event == "run_started":
                     summary.update(task=entry["task"], status="running", started_at=entry["time"])
+                    if "pid" in entry:
+                        summary["pid"] = entry["pid"]
                 if event == "phase_transition":
                     summary["last_phase_transition"] = {
                         "previous": entry["previous"], "next": entry["next"], "at": entry["time"],
@@ -3177,7 +3185,7 @@ def main():
             trace = Trace("execute" if args.execute else "offline" if args.image else "preview",
                           allow_app_launch=args.allow_app_launch, quiet=args.quiet)
             if args.execute:
-                trace.record("run_started", task=args.task, quiet=args.quiet)
+                trace.record("run_started", task=args.task, quiet=args.quiet, pid=os.getpid())
                 if args.quiet:
                     print(f"开始执行 {args.task}。运行记录：{trace.directory}", flush=True)
             visions = [Vision(task) for task in TASKS if args.task in {"daily", "all", task.key}]
