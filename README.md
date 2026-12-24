@@ -151,6 +151,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -OpenGameCenter
 ### 2026-12-25
 
 - 日志记录 ADB 真机已选定的时间。日常末轮补扫仍有浏览组待结算时，保留待办并继续 APP 跳转。
+- 适配新版游戏中心桌面入口提示的关闭按钮，关闭后再确认首屏。
 
 ### 2026-12-24
 

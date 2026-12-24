@@ -3081,6 +3081,14 @@ def open_game_center(phone, trace):
             if prompt_tapped:
                 time.sleep(0.8)
                 continue
+            close = vision.match(image, "game_center_shortcut_close_new", (905, 1260, 1018, 1405), 0.93)
+            if close and phone.foreground_component() == center_component:
+                point = center(close)
+                phone.tap(point)
+                trace.record("game_center_desktop_prompt_tapped", point=point, control="close")
+                prompt_tapped = True
+                time.sleep(0.8)
+                continue
             dismiss = [box for label, box in lines if label == "不需要"]
             if not dismiss:
                 region = (120, 2070, 510, 2210)
