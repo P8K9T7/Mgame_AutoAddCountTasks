@@ -103,6 +103,14 @@ class AutomationTests(unittest.TestCase):
         self.trace.snapshot.assert_called_once_with(self.phone, "phase-pending")
         self.phone.recover_mgame_main.assert_called_once()
 
+    def test_daily_continues_app_jump_after_the_final_browse_sweep(self):
+        self.trace.stage = None
+        failure = helper.RoundUnsettled("two pending browse groups")
+        with patch.object(helper, "run_stages", side_effect=[failure, None]) as run:
+            self.assertTrue(helper.run_requested_tasks(self.phone, self.trace, "daily", [], set()))
+        self.assertEqual([entry.args[2] for entry in run.call_args_list], ["all", "appjump"])
+        self.trace.record.assert_any_call("phase_pending", reason=str(failure))
+
     def test_daily_does_not_retry_an_unconfirmed_browse_reward_before_app_jump(self):
         self.trace.stage = "browse10"
         error = helper.RewardUnconfirmed(138, 2, 138)

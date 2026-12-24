@@ -677,6 +677,8 @@ class Trace:
                     summary.update(task=entry["task"], status="running", started_at=entry["time"])
                     if "pid" in entry:
                         summary["pid"] = entry["pid"]
+                if event == "device_ready":
+                    summary["device_ready_at"] = entry["time"]
                 if event == "phase_transition":
                     summary["last_phase_transition"] = {
                         "previous": entry["previous"], "next": entry["next"], "at": entry["time"],
@@ -692,7 +694,7 @@ class Trace:
                     if "elapsed_seconds" in entry:
                         summary["elapsed_seconds"] = entry["elapsed_seconds"]
                 if event == "phase_pending":
-                    summary["pending_phase"] = {"stage": entry["stage"], "reason": entry["reason"]}
+                    summary["pending_phase"] = {"stage": entry.get("stage", "all"), "reason": entry["reason"]}
                 if event == "stopped":
                     summary["stop_reason"] = entry["reason"]
                     if "stage" in entry:
@@ -3129,8 +3131,8 @@ def run_requested_tasks(phone, trace, task_key, visions, settled):
     started = time.monotonic()
     try:
         run_stages(phone, trace, "all", visions, settled)
-    except (VerificationRequired, RewardUnconfirmed) as exc:
-        if trace.stage != "browse10":
+    except (VerificationRequired, RewardUnconfirmed, RoundUnsettled) as exc:
+        if trace.stage != "browse10" and not (isinstance(exc, RoundUnsettled) and trace.stage is None):
             raise
         pending = True
         trace.record("phase_pending", reason=str(exc))
@@ -3191,6 +3193,7 @@ def main():
             visions = [Vision(task) for task in TASKS if args.task in {"daily", "all", task.key}]
             phone = None if args.image else Phone(args.serial)
             if args.execute:
+                trace.record("device_ready")
                 settled = set()
                 if args.task == "appjump" and phone.foreground_component() == APP_START_PROMPT:
                     resume_browsing(phone, trace)
